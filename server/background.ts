@@ -9,6 +9,8 @@ import { aiConfigured, aiShouldFlag } from './ai.js'
 import { maybeAutoReply, snoozeAgent } from './ai.js'
 import { maybeScheduledTraining } from './training.js'
 import { maybeNightlyBackup } from './backup.js'
+import { handleOwnerMessage, isSelfChat, managerEnabled, managerSay, managerTick, BOT } from './manager.js'
+import { getNumber } from './core.js'
 
 // ---------- outgoing webhooks ----------
 async function deliver(hook: any, evt: AppEvent) {
@@ -43,9 +45,14 @@ export function startBackground() {
     }
     // Backlog delivered after downtime is stored and shown, but never auto-answered hours late.
     if (evt.meta?.stale) return
+    // The owner texting their own "Message yourself" chat is talking to their WhatsApp Manager.
+    if (evt.event === 'message.sent' && evt.meta?.sentBy === 'phone' && evt.data.message?.text && !evt.data.message.text.startsWith(BOT)) {
+      const chat = evt.data.chat
+      if (managerEnabled(chat.number_id) && isSelfChat(getNumber(chat.number_id), chat)) { handleOwnerMessage(chat.number_id, chat.id).catch((e) => console.error('[manager] failed', e)); return }
+    }
     if (evt.event === 'message.sent' && /^(user:|phone$)/.test(evt.meta?.sentBy || '')) snoozeAgent(evt.data.chat.id)
     // Any real reply (teammate, phone, AI agent, API) answers what was flagged. Broadcasts and rule-based sends do not.
-    if (evt.event === 'message.sent' && /^(user:|phone$|ai$|api$|mcp$)/.test(evt.meta?.sentBy || '')) clearFlags(evt.data.chat.id)
+    if (evt.event === 'message.sent' && /^(user:|phone$|ai$|api$|mcp$|manager$)/.test(evt.meta?.sentBy || '')) clearFlags(evt.data.chat.id)
     if (evt.event === 'message.received' && !evt.data.chat.internal && evt.data.message?.text) {
       const mode = getSetting('flagging').mode, text = evt.data.message.text as string
       if (mode === 'smart' && looksImportant(text)) setFlag(evt.data.message.id, true)
@@ -79,9 +86,12 @@ export async function tick() {
   for (const c of db.prepare('SELECT id, follow_up_note FROM chats WHERE follow_up_at IS NOT NULL AND follow_up_at <= ? AND follow_up_notified = 0').all(now()) as any[]) {
     db.prepare('UPDATE chats SET follow_up_notified = 1, unread = unread + 1, last_message_at = ? WHERE id = ?').run(now(), c.id)
     addNote(c.id, `Follow-up reminder${c.follow_up_note ? `: ${c.follow_up_note}` : ''}`, 'Reminder')
+    const fc = getChat(c.id)
+    if (fc && managerEnabled(fc.number_id)) managerSay(fc.number_id, `⏰ Reminder about ${fc.name}${c.follow_up_note ? `: ${c.follow_up_note}` : ''}`).catch(() => {})
     updateChat(c.id, {})
   }
   await runTimedAutomations()
+  managerTick().catch((e) => console.error('[manager] tick failed', e))
   maybeNightlyBackup().catch((e) => console.error('[backup] failed', e))
   maybeScheduledTraining().catch((e) => console.error('[training] failed', e))
   const local = localNow()

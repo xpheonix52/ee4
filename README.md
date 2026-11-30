@@ -42,6 +42,11 @@ Without Docker: `npm ci && npm run build && npm start` (Node 22+). For developme
 
 - **Numbers**: link any number of WhatsApp numbers. Sandbox numbers simulate chats so you can try
   everything (and run the test suite) without a phone.
+- **WhatsApp Manager**: a personal assistant for one linked number. The owner texts WhatsApp's own
+  "Message yourself" chat ("who needs a reply?", "tell Aisha I'll call at 3"); the manager reads that
+  number's chats, ranks who matters, drafts in the owner's learned writing style, asks before sending, keeps
+  notes about the owner, posts a morning brief and delivers reminders there. Anyone can link their own
+  private number and switch it on (Numbers > WhatsApp Manager).
 - **Private numbers**: a number can be limited to chosen people. For everyone else, admins included, it
   and its chats do not exist: inbox, search, tickets, exports, live updates, API keys, MCP and the
   assistant all follow the same rule. Team automations, outgoing webhooks and self-training skip private
@@ -120,7 +125,7 @@ after 8 automated messages in a row in one chat, to break bot-to-bot loops.
 npm run qa   # typecheck, backend suite, then a browser bot that drives the real UI
 ```
 
-- `tests/api.test.ts`: 18 scenarios against a real server process, with scripted customers on a sandbox
+- `tests/api.test.ts`: 19 scenarios against a real server process, with scripted customers on a sandbox
   number, mock LLM providers (OpenAI-style and Anthropic), a mock CRM, a webhook receiver and an MCP client.
 - `tests/e2e.test.ts`: 12 browser scenarios (Playwright) from first-run setup to a teammate signing in,
   including a phone-sized viewport and a zero-console-errors check.

@@ -254,7 +254,7 @@ function Bubble({ m, group, onTicket, onFlag }: { m: any; group: boolean; onTick
     )
   }
   const out = m.direction === 'out'
-  const by = !out ? null : m.sent_by === 'ai' ? 'AI agent' : m.sent_by?.startsWith('automation') ? `Automation · ${m.sender_name || ''}` : m.sent_by === 'phone' ? 'Sent from phone' : m.sent_by === 'api' ? 'API' : m.sent_by === 'mcp' ? 'MCP' : /^(broadcast|scheduled)/.test(m.sent_by || '') ? 'Scheduled' : m.sender_name
+  const by = !out ? null : m.sent_by === 'manager' ? 'WhatsApp Manager' : m.sent_by === 'ai' ? 'AI agent' : m.sent_by?.startsWith('automation') ? `Automation · ${m.sender_name || ''}` : m.sent_by === 'phone' ? 'Sent from phone' : m.sent_by === 'api' ? 'API' : m.sent_by === 'mcp' ? 'MCP' : /^(broadcast|scheduled)/.test(m.sent_by || '') ? 'Scheduled' : m.sender_name
   return (
     <div className={`group flex items-center gap-1 ${out ? 'justify-end' : 'justify-start'}`}>
       <div className={`max-w-[80%] rounded-xl px-3 py-1.5 text-sm shadow-sm sm:max-w-[65%] ${out ? 'rounded-br-sm bg-[#d9fdd3]' : 'rounded-bl-sm bg-white'} ${m.flagged ? 'ring-2 ring-amber-400' : ''}`} id={`msg-${m.id}`}>

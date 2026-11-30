@@ -91,6 +91,8 @@ addColumn('chats', 'internal', 'INTEGER NOT NULL DEFAULT 0')
 addColumn('chats', 'ai_snooze_until', 'INTEGER')
 addColumn('numbers', 'owner_ids', 'TEXT') // JSON list of user ids; empty means the whole team can see it
 addColumn('api_keys', 'user_id', 'TEXT')
+addColumn('numbers', 'lid', 'TEXT')
+addColumn('numbers', 'manager', 'TEXT')
 addColumn('messages', 'flagged', 'INTEGER NOT NULL DEFAULT 0')
 db.exec('CREATE TABLE IF NOT EXISTS audit_log (id TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT, created_at INTEGER NOT NULL)')
 addColumn('chats', 'follow_up_at', 'INTEGER')

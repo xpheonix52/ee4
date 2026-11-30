@@ -9,6 +9,7 @@ import { SandboxTransport } from './wa.js'
 import { agentReply, aiConfig, assistant, generate, aiConfigured, listModels, playground, runModel, PERSONALITIES } from './ai.js'
 import { runTraining } from './training.js'
 import { backupPath, createBackup, listBackups } from './backup.js'
+import { learnStyle, saveManager } from './manager.js'
 import { buildContext, executeAutomation, getAutomation, listAutomations, saveAutomation, seedStarterAutomations, TRIGGERS } from './automations.js'
 import { forgetServer, listServerTools } from './mcpClient.js'
 
@@ -210,29 +211,39 @@ function ownersInput(req: Request, v: unknown): string | null {
   if (ids.length && !ids.includes(req.actor!.userId!)) ids.push(req.actor!.userId!)
   return JSON.stringify(ids)
 }
-api.post('/numbers', admin, async (req, res) => {
+/** Shared numbers are managed by admins. A private number is managed by the people it belongs to. */
+const manageNumber = (req: Request, _res: Response, next: NextFunction) => {
+  const n = core.numberView(need(core.getNumber(String(req.params.id))))
+  if (!(n.private ? n.owner_ids.includes(req.actor!.userId) : req.actor!.role === 'admin')) throw new HttpError(403, 'Only admins can change a shared number')
+  next()
+}
+api.post('/numbers', async (req, res) => {
+  // Anyone can link their own private number; only admins can add one the whole team sees.
+  if (req.actor!.role !== 'admin') { if (!req.actor!.userId) throw new HttpError(403, 'Only admins can do this'); req.body.owner_ids = [req.actor!.userId] }
   const kind = req.body.kind === 'sandbox' ? 'sandbox' : 'whatsapp'
   const n = { id: id('num'), name: str(req.body.name, 'Name'), kind }
   db.prepare('INSERT INTO numbers(id, name, kind, status, owner_ids, created_at) VALUES(?,?,?,?,?,?)').run(n.id, n.name, kind, 'connecting', ownersInput(req, req.body.owner_ids), now())
   await core.startNumber(n)
   res.json(core.numberView(core.getNumber(n.id)))
 })
-api.patch('/numbers/:id', admin, (req, res) => {
+api.patch('/numbers/:id', manageNumber, (req, res) => {
+  if (req.actor!.role !== 'admin' && 'owner_ids' in req.body && !(Array.isArray(req.body.owner_ids) && req.body.owner_ids.length)) bad('Only admins can make a number visible to the whole team')
+  if (req.body.manager && typeof req.body.manager === 'object') { const { style: _s, lastDigest: _l, ...m } = req.body.manager; saveManager(String(req.params.id), { ...m, ...(typeof req.body.manager.style === 'string' ? { style: req.body.manager.style } : {}) }) }
   const n = need(core.getNumber(String(req.params.id)))
   db.prepare('UPDATE numbers SET name = ?, ai_enabled = ?, owner_ids = ? WHERE id = ?').run(req.body.name || n.name, req.body.ai_enabled == null ? n.ai_enabled : req.body.ai_enabled ? 1 : 0, 'owner_ids' in req.body ? ownersInput(req, req.body.owner_ids) : n.owner_ids, n.id)
   emit('number.status', core.numberView(core.getNumber(n.id)))
   res.json(core.numberView(core.getNumber(n.id)))
 })
-api.post('/numbers/:id/connect', admin, async (req, res) => {
+api.post('/numbers/:id/connect', manageNumber, async (req, res) => {
   const n = need(core.getNumber(String(req.params.id)))
   await core.startNumber(n)
   res.json(core.numberView(core.getNumber(n.id)))
 })
-api.post('/numbers/:id/pairing-code', admin, async (req, res) => {
+api.post('/numbers/:id/pairing-code', manageNumber, async (req, res) => {
   const t = need(core.getTransport(String(req.params.id)), 'Number is not started')
   res.json({ code: await t.pairingCode(str(req.body.phone, 'Phone number')) })
 })
-api.post('/numbers/:id/logout', admin, async (req, res) => {
+api.post('/numbers/:id/logout', manageNumber, async (req, res) => {
   const n = need(core.getNumber(String(req.params.id)))
   await core.getTransport(n.id)?.logout()
   res.json(core.numberView(core.getNumber(n.id)))
@@ -244,10 +255,13 @@ api.post('/numbers/:id/simulate-reaction', (req, res) => {
   ;(t as SandboxTransport).react(m.wa_id, str(req.body.emoji, 'emoji'), !!req.body.from_team)
   res.json({ ok: true })
 })
-api.delete('/numbers/:id', admin, async (req, res) => { await core.removeNumber(String(req.params.id)); res.json({ ok: true }) })
+api.post('/numbers/:id/manager/learn-style', manageNumber, async (req, res) => { const m = await learnStyle(String(req.params.id)).catch((e) => bad(e.message)); res.json(m) })
+api.delete('/numbers/:id', manageNumber, async (req, res) => { await core.removeNumber(String(req.params.id)); res.json({ ok: true }) })
 api.post('/numbers/:id/simulate', (req, res) => {
   const t = core.getTransport(String(req.params.id))
   if (!(t instanceof SandboxTransport)) bad('Only sandbox numbers can simulate incoming messages')
+  if (req.body.self) { (t as SandboxTransport).simulateSelf(str(req.body.text, 'text')); return res.json({ ok: true }) }
+  if (req.body.from_phone_to) { (t as SandboxTransport).simulateFromPhone(String(req.body.from_phone_to), str(req.body.text, 'text')); return res.json({ ok: true }) }
   ;(t as SandboxTransport).simulate({ from: str(req.body.from, 'from'), name: req.body.name, text: str(req.body.text, 'text'), group: req.body.group, timestamp: Number(req.body.timestamp) || undefined })
   res.json({ ok: true })
 })
@@ -579,7 +593,9 @@ api.post('/backups', admin, async (req, res) => res.json(await createBackup({ me
 /** `latest` makes a fresh archive on the spot, so a scheduled download from another machine is always current. */
 api.get('/backups/:name', admin, async (req, res) => {
   // A backup contains every chat, so only someone who may see every number can take one out.
-  if (hiddenFor(req).length) throw new HttpError(403, 'Backups include private numbers you cannot see. Ask an owner of those numbers to download it, or use an API key they created.')
+  // The workspace owner (the first account) runs the server and may always take a full backup. Other admins may only when no private number is hidden from them.
+  const owner = (db.prepare('SELECT id FROM users ORDER BY created_at, rowid LIMIT 1').get() as any)?.id
+  if (req.actor!.userId !== owner && hiddenFor(req).length) throw new HttpError(403, 'Backups include private numbers you cannot see. Only the workspace owner can download a full backup.')
   const name = req.params.name === 'latest' ? (await createBackup({ media: req.query.media === 'true' })).name : String(req.params.name)
   const file = backupPath(name) ?? (() => { throw new HttpError(404, 'No such backup') })()
   res.download(file, name)

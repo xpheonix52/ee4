@@ -32,7 +32,10 @@ test('setup, sign-in and access control', async () => {
   const agent = new App(app.port, app.dataDir)
   await agent.ok('POST', '/auth/login', { email: 'agent@test.dev', password: 'password123' })
   assert.equal((await agent.req('GET', '/api-keys')).status, 403)
-  assert.equal((await agent.req('POST', '/numbers', { name: 'x', kind: 'sandbox' })).status, 403)
+  // An agent may link a number for themselves, but it is always private; shared numbers stay admin-only.
+  const own = await agent.ok('POST', '/numbers', { name: 'x', kind: 'sandbox', owner_ids: [] })
+  assert.equal(own.private, true)
+  await agent.ok('DELETE', `/numbers/${own.id}`)
   assert.equal((await agent.req('GET', '/chats')).status, 200)
   // A teammate replaces the temporary password; the old one stops working and a second admin can be added.
   assert.equal((await agent.req('POST', '/me/password', { current: 'wrong', password: 'brand-new-pass' })).status, 400)
@@ -383,6 +386,73 @@ test('training the agent: persona, FAQs, custom tools, activation, self-training
   await app.ok('PUT', '/ai/settings', { personality: 'friendly', restrictions: '' })
 })
 
+test('WhatsApp Manager: a personal assistant you text from your own notes-to-self chat', async () => {
+  const llm = llmRef
+  // An ordinary teammate (not an admin) links their own private number: this is how a spouse or customer would join.
+  await app.ok('POST', '/users', { name: 'Sara Wife', email: 'sara@test.dev', password: 'password123' })
+  const sara = new App(app.port, app.dataDir)
+  await sara.ok('POST', '/auth/login', { email: 'sara@test.dev', password: 'password123' })
+  const mine = await sara.ok('POST', '/numbers', { name: 'Sara', kind: 'sandbox' })
+  assert.equal(mine.private, true, 'a non-admin can only ever create a private number')
+  assert.equal((await sara.req('PATCH', `/numbers/${mine.id}`, { owner_ids: [] })).status, 400)
+  assert.equal((await sara.req('PATCH', `/numbers/${num.id}`, { name: 'hijack' })).status, 403, 'but cannot touch the shared number')
+  assert.ok(!(await app.ok('GET', '/numbers')).some((n: any) => n.id === mine.id), 'even the admin cannot see it')
+  await until(async () => (await sara.ok('GET', '/numbers')).find((n: any) => n.id === mine.id)?.status === 'connected', 'number up')
+  const sim = (body: any) => sara.ok('POST', `/numbers/${mine.id}/simulate`, body)
+  const chats = () => sara.ok('GET', `/chats?number_id=${mine.id}&limit=50`)
+  const msgs = async (chatId: string) => sara.ok('GET', `/chats/${chatId}/messages`)
+
+  await sim({ from: '15551001', name: 'Mum', text: 'Are you coming for dinner on Sunday?' })
+  await sim({ from: '15551002', name: 'Promo Bot', text: 'SALE 50% off today only' })
+  for (const t of ['ok lah see you', 'on the way lah', 'can lah', 'thanks ya', 'later call you lah']) await sim({ from_phone_to: '15551003', text: t })
+  const mum = await until(async () => (await chats()).find((c: any) => c.name === 'Mum'), 'Mum chat')
+
+  // Manager off: texting yourself does nothing.
+  await sim({ self: true, text: 'who needs a reply?' })
+  const self = await until(async () => (await chats()).find((c: any) => c.name === 'Notes to self'), 'notes-to-self chat')
+  assert.equal(self.internal, true)
+  await sleep(300)
+  assert.equal((await msgs(self.id)).length, 1)
+
+  const on = await sara.ok('PATCH', `/numbers/${mine.id}`, { manager: { enabled: true, ownerName: 'Sara', digestTimes: [] } })
+  assert.equal(on.manager.enabled, true)
+  const learned = await sara.ok('POST', `/numbers/${mine.id}/manager/learn-style`, {})
+  assert.match(learned.style, /lah/)
+
+  // "Who needs a reply?" from her own WhatsApp: the manager answers in the same chat.
+  await sim({ self: true, text: 'who needs a reply?' })
+  const brief = await until(async () => (await msgs(self.id)).find((m: any) => m.sent_by === 'manager'), 'manager reply')
+  assert.match(brief.text, /^🤖 ANSWER: /)
+  const toolResult = llm.calls.at(-1).body.messages.find((m: any) => m.role === 'tool').content as string
+  assert.match(toolResult, /"name":"Mum"[\s\S]*Are you coming for dinner on Sunday\?/); assert.match(toolResult, /Promo Bot/)
+  const sys = llm.calls.at(-1).body.messages[0].content as string
+  assert.match(sys, /personal WhatsApp manager for Sara/); assert.match(sys, /How the owner writes[\s\S]*lah/); assert.match(sys, /show the exact text and ask for a yes/)
+  assert.ok(!JSON.stringify(llm.calls.at(-1).body.messages).includes('Notes to self'), 'her own notes chat is not listed as someone waiting')
+
+  // She dictates a reply; it goes to Mum, as her, and Mum stops waiting.
+  await sim({ self: true, text: `send ${mum.id} Yes lah, see you Sunday!` })
+  await until(async () => (await msgs(mum.id)).some((m: any) => m.direction === 'out' && m.text === 'Yes lah, see you Sunday!' && m.sent_by === 'manager'), 'reply sent to Mum')
+  await until(async () => (await msgs(self.id)).some((m: any) => /Sent to Mum/.test(m.text)), 'confirmation back to her')
+  assert.ok(!(await sara.ok('GET', `/chats?number_id=${mine.id}&needs_reply=true`)).some((c: any) => c.id === mum.id))
+
+  // Memory, and the guard that keeps the manager inside its own number.
+  await sim({ self: true, text: 'remember that Mum prefers voice calls' })
+  await until(async () => /Mum prefers voice calls/.test((await sara.ok('GET', '/numbers')).find((n: any) => n.id === mine.id).manager.memory), 'memory saved')
+  const teamChat = await chatByPhone('15550001')
+  await sim({ self: true, text: `send ${teamChat.id} leak attempt` })
+  await until(async () => (await msgs(self.id)).some((m: any) => /No such chat on this number/.test(m.text)), 'refused')
+  assert.ok(!(await outbound(teamChat.id)).some((m: any) => m.text === 'leak attempt'))
+
+  // Scheduled brief and follow-up reminders arrive in her own chat.
+  const before = (await msgs(self.id)).length
+  const t = new Date(), t2 = new Date(Date.now() + 60_000)
+  await sara.ok('PATCH', `/numbers/${mine.id}`, { manager: { digestTimes: [t.toISOString().slice(11, 16), t2.toISOString().slice(11, 16)] } })
+  await until(async () => (await msgs(self.id)).length > before, 'scheduled brief')
+  await sara.ok('PATCH', `/chats/${mum.id}`, { follow_up_at: new Date(Date.now() + 300).toISOString(), follow_up_note: 'call her' })
+  await until(async () => (await msgs(self.id)).some((m: any) => m.text === '🤖 ⏰ Reminder about Mum: call her'), 'reminder in her chat')
+  await sara.ok('PATCH', `/numbers/${mine.id}`, { manager: { enabled: false } })
+})
+
 test('AI agent (Claude via the Anthropic SDK)', async () => {
   const claude = await anthropicMock()
   mocks.push(claude)
@@ -700,7 +770,8 @@ test('backups: create, list, download from another machine, and the archive real
   execFileSync('tar', ['-xzf', 'b.tar.gz'], { cwd: dir })
   const { default: Database } = await import('better-sqlite3')
   const copy = new Database(path.join(dir, 'switchboard.db'), { readonly: true })
-  assert.equal((copy.prepare('SELECT COUNT(*) n FROM chats').get() as any).n, (await app.ok('GET', '/chats?limit=500')).length)
+  // The archive holds everything, including other people's private numbers the owner cannot open in the app.
+  assert.ok((copy.prepare('SELECT COUNT(*) n FROM chats').get() as any).n >= (await app.ok('GET', '/chats?limit=500')).length)
   assert.ok((copy.prepare('SELECT COUNT(*) n FROM automations').get() as any).n > 5)
   assert.equal(copy.pragma('integrity_check', { simple: true }), 'ok')
   copy.close()

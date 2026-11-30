@@ -281,6 +281,20 @@ test('self-training learns from a teammate, and the assistant works across the w
   await see(/Used 1 tool call: list team/)
   await shot('13-assistant')
 
+  // WhatsApp Manager on the private number: switch it on, text "yourself", read the answer in the notes chat.
+  await nav('Numbers')
+  await page.getByTestId('number-card').filter({ hasText: 'My personal' }).getByRole('button', { name: /WhatsApp Manager/ }).click()
+  await page.getByRole('switch', { name: 'WhatsApp Manager on' }).click()
+  await see('Saved')
+  await page.getByLabel('Text your manager').fill('who needs a reply?')
+  await page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
+  await shot('17-manager')
+  await page.getByRole('button', { name: 'Close', exact: true }).click()
+  await nav('Inbox')
+  await page.getByTestId('chat-list').getByText('Notes to self', { exact: true }).click()
+  await page.getByTestId('messages').getByText(/🤖 ANSWER: .*Private Friend/).waitFor()
+  await see('WhatsApp Manager', { exact: true })
+
   // Inbox extras: needs-reply filter, custom properties, ticket straight from a message.
   await customer('Is my warranty still valid?', '15557004', 'Quinn')
   await nav('Inbox')

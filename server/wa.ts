@@ -10,7 +10,7 @@ export type Incoming = {
   type: string; text: string; media?: { buffer: Buffer; mime: string; name?: string }; timestamp: number
 }
 export type TransportHandlers = {
-  onStatus: (status: string, extra?: { qr?: string | null; phone?: string }) => void
+  onStatus: (status: string, extra?: { qr?: string | null; phone?: string; lid?: string }) => void
   /** `history` marks messages backfilled when a device is linked: stored quietly, never answered. */
   onMessage: (m: Incoming, history?: boolean) => void
   onReceipt: (waId: string, status: 'sent' | 'delivered' | 'read') => void
@@ -49,6 +49,15 @@ export class SandboxTransport implements Transport {
   async pairingCode(): Promise<string> { throw new Error('Sandbox numbers do not need pairing') }
   react(targetWaId: string, emoji: string, fromMe: boolean) { this.h.onReaction({ targetWaId, emoji, fromMe }) }
   /** Inject a message as if a customer sent it. */
+  /** The owner typing in their own "Message yourself" chat on the phone. */
+  simulateSelf(text: string) {
+    this.h.onMessage({ waId: `sbxself_${token(8)}`, jid: 'sandbox@s.whatsapp.net', chatType: 'dm', phone: 'sandbox', fromMe: true, type: 'text', text, timestamp: Date.now() })
+  }
+  /** The owner replying to someone from the phone itself. */
+  simulateFromPhone(to: string, text: string) {
+    const digits = to.replace(/\D/g, '')
+    this.h.onMessage({ waId: `sbxout_${token(8)}`, jid: `${digits}@s.whatsapp.net`, chatType: 'dm', phone: digits, fromMe: true, type: 'text', text, timestamp: Date.now() })
+  }
   simulate(m: { from: string; name?: string; text: string; group?: string; timestamp?: number }) {
     const digits = m.from.replace(/\D/g, '')
     const senderJid = `${digits}@s.whatsapp.net`
@@ -101,7 +110,7 @@ export class BaileysTransport implements Transport {
       if (u.connection === 'open') {
         this.retries = 0
         this.qrCycles = 0
-        this.h.onStatus('connected', { phone: String(sock.user?.id || '').split(/[:@]/)[0], qr: null })
+        this.h.onStatus('connected', { phone: String(sock.user?.id || '').split(/[:@]/)[0], lid: String(sock.user?.lid || '').split(/[:@]/)[0] || undefined, qr: null })
       }
       if (u.connection === 'close') {
         if (this.stopped || this.sock !== sock) return

@@ -93,6 +93,14 @@ export function openAiMock() {
     const system = String(msgs[0]?.content || '')
     if (/Answer only YES or NO/.test(system)) return say(/thanks/i.test(String(last.content).split('Message:')[1] || '') ? 'NO' : 'YES')
     if (/JSON array only/.test(system)) return say(/TEAM: Yes, we deliver on Saturdays/.test(last.content) ? 'Here you go: [{"question": "Do you deliver on weekends?", "answer": "Yes, we deliver on Saturdays."}]' : '[]')
+    if (/writing style/.test(system)) return say('- Short lowercase messages\n- Ends with "lah"')
+    if (/personal WhatsApp manager/.test(system) && last.role === 'user') {
+      const send = /^send (\S+) (.+)$/i.exec(String(last.content))
+      if (send) return call('send_message', { chat_id: send[1], text: send[2] })
+      const mem = /^remember that (.+)$/i.exec(String(last.content))
+      if (mem) return call('remember', { note: mem[1] })
+      if (/who needs|brief/i.test(String(last.content))) return call('inbox_overview', {})
+    }
     const order = /order ([A-Z]+-\d+)/.exec(String(last.content))
     if (last.role === 'user' && order && tools.includes('order_status')) return call('order_status', { order_id: order[1] })
     if (last.role === 'tool') return say(`ANSWER: ${String(last.content).replace(/\s+/g, ' ').slice(0, 160)}`)

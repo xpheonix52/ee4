@@ -176,7 +176,7 @@ const claimed = new Map<string, number>()
 /** Run every enabled automation matching this event. Returns true when one of them replied in the chat. */
 export async function runAutomations(evt: AppEvent) {
   if (!(TRIGGERS as readonly string[]).includes(evt.event)) return false
-  if (evt.event === 'message.sent' && /^(automation|ai|broadcast|scheduled)/.test(evt.meta?.sentBy || '')) return false
+  if (evt.event === 'message.sent' && /^(automation|ai|broadcast|scheduled|manager)/.test(evt.meta?.sentBy || '')) return false
   // Tickets raised from a reaction attach to the chat's open ticket instead of piling up duplicates.
   if (evt.event === 'ticket.created' && /^automation:/.test(evt.data.ticket?.created_by || '')) return false
   // Team automations never act on a private (personal) number.

@@ -11,7 +11,9 @@ const qrCodes = new Map<string, string>()
 const ownersOf = (n: any): string[] => { try { return JSON.parse(n?.owner_ids || '[]') } catch { return [] } }
 export function numberView(n: any) {
   const owner_ids = ownersOf(n)
-  return { ...n, ai_enabled: !!n.ai_enabled, qr: qrCodes.get(n.id) || null, owner_ids, private: owner_ids.length > 0 }
+  let manager: any = {}
+  try { manager = JSON.parse(n.manager || '{}') } catch { /* keep defaults */ }
+  return { ...n, ai_enabled: !!n.ai_enabled, qr: qrCodes.get(n.id) || null, owner_ids, private: owner_ids.length > 0, manager: { enabled: false, confirm: true, digestTimes: ['08:30'], style: '', memory: '', ownerName: '', ...manager } }
 }
 /** Private numbers this person may NOT see. `null` means "no person" (an old API key): every private number is hidden. */
 export function hiddenNumbers(userId: string | null): string[] {
@@ -25,10 +27,10 @@ export const getTransport = (numberId: string) => transports.get(numberId)
 export async function startNumber(n: { id: string; kind: string }) {
   await transports.get(n.id)?.stop()
   const handlers = {
-    onStatus: (status: string, extra?: { qr?: string | null; phone?: string }) => {
+    onStatus: (status: string, extra?: { qr?: string | null; phone?: string; lid?: string }) => {
       if (extra?.qr) qrCodes.set(n.id, extra.qr)
       if (extra?.qr === null || status === 'connected' || status === 'disconnected') qrCodes.delete(n.id)
-      db.prepare('UPDATE numbers SET status = ?, phone = COALESCE(?, phone) WHERE id = ?').run(status, extra?.phone ?? null, n.id)
+      db.prepare('UPDATE numbers SET status = ?, phone = COALESCE(?, phone), lid = COALESCE(?, lid) WHERE id = ?').run(status, extra?.phone ?? null, extra?.lid || null, n.id)
       const row = getNumber(n.id)
       if (row) emit('number.status', numberView(row))
     },
@@ -187,6 +189,11 @@ const STALE_MS = 10 * 60_000
 /** Store a message from WhatsApp. `silent` is for history sync: no unread count, no events, no automations. */
 export function ingest(numberId: string, m: Incoming, opts: { silent?: boolean } = {}) {
   const { chat, created } = upsertChat(numberId, m.jid, { type: m.chatType, name: m.chatName, phone: m.phone })
+  if (created && m.fromMe && m.chatType === 'dm') {
+    // The owner's "Message yourself" chat: not a customer, so keep it out of waiting lists, flags and auto-replies.
+    const num = getNumber(numberId), user = m.jid.split('@')[0].split(':')[0]
+    if ([num?.phone, num?.lid].filter(Boolean).includes(user)) db.prepare(`UPDATE chats SET internal = 1, name = 'Notes to self' WHERE id = ?`).run(chat.id)
+  }
   if (db.prepare('SELECT 1 FROM messages WHERE chat_id = ? AND wa_id = ?').get(chat.id, m.waId)) return
   const messageId = id('msg')
   const mediaPath = m.media ? saveMedia(messageId, m.media.buffer) : null
@@ -223,7 +230,8 @@ export function sendMessage(input: { chatId: string; text?: string; media?: { bu
   db.prepare('UPDATE chats SET last_message_at = ?, last_message_preview = ?, unread = 0 WHERE id = ?').run(now(), preview(type, text), chat.id)
   emit('message.created', { message: messageView(getMessage(messageId)), chat: getChat(chat.id) })
 
-  const human = input.sentBy.startsWith('user:')
+  // The personal manager acts on the owner's direct instruction, so it sends like a person would: at once.
+  const human = input.sentBy.startsWith('user:') || input.sentBy === 'manager'
   const broadcast = input.sentBy.startsWith('broadcast:')
   const job = async () => {
     try {
