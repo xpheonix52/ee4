@@ -2,7 +2,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import multer from 'multer'
 import fs from 'node:fs'
 import { db, id, now, token, sha256, hashPassword, verifyPassword, getSetting, setSetting } from './db.js'
-import { bus, type AppEvent } from './bus.js'
+import { bus, emit, type AppEvent } from './bus.js'
 import * as core from './core.js'
 import * as kb from './knowledge.js'
 import { SandboxTransport } from './wa.js'
@@ -12,7 +12,7 @@ import { backupPath, createBackup, listBackups } from './backup.js'
 import { buildContext, executeAutomation, getAutomation, listAutomations, saveAutomation, seedStarterAutomations, TRIGGERS } from './automations.js'
 import { forgetServer, listServerTools } from './mcpClient.js'
 
-type Actor = { type: 'user' | 'api'; id: string; name: string; role: string }
+type Actor = { type: 'user' | 'api'; id: string; name: string; role: string; userId: string | null }
 declare module 'express-serve-static-core' { interface Request { actor?: Actor } }
 
 export class HttpError extends Error { constructor(public status: number, message: string) { super(message) } }
@@ -29,12 +29,14 @@ export function resolveActor(req: Request, allowQueryKey = false): Actor | null 
     const row = db.prepare('SELECT * FROM api_keys WHERE key_hash = ?').get(sha256(key)) as any
     if (!row) return null
     db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?').run(now(), row.id)
-    return { type: 'api', id: row.id, name: row.name, role: 'admin' }
+    // A key sees what the person who created it sees, and nothing more.
+    const owner = row.user_id ? (db.prepare('SELECT id FROM users WHERE id = ?').get(row.user_id) as any) : null
+    return { type: 'api', id: row.id, name: row.name, role: 'admin', userId: owner?.id ?? null }
   }
   const sess = req.cookies?.sb_session
   if (!sess) return null
   const u = db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires_at > ?').get(sess, now()) as any
-  return u ? { type: 'user', id: u.id, name: u.name, role: u.role } : null
+  return u ? { type: 'user', id: u.id, name: u.name, role: u.role, userId: u.id } : null
 }
 export const requireAuth = (req: Request, _res: Response, next: NextFunction) => {
   const actor = resolveActor(req)
@@ -45,6 +47,15 @@ export const requireAuth = (req: Request, _res: Response, next: NextFunction) =>
 const admin = (req: Request, _res: Response, next: NextFunction) => {
   if (req.actor?.role !== 'admin') throw new HttpError(403, 'Only admins can do this')
   next()
+}
+// ---------- private numbers ----------
+// A number can be limited to chosen people. For everyone else it does not exist: not in lists, search,
+// exports, live updates, API keys or the assistant. Every route below goes through these helpers.
+export const hiddenFor = (req: Request) => core.hiddenNumbers(req.actor!.userId)
+const notIn = (ids: string[], col: string) => (ids.length ? `(${col} IS NULL OR ${col} NOT IN (${ids.map(() => '?').join(',')}))` : '1=1')
+function visibleChat(req: Request, chatId: unknown) {
+  const c = chatId ? core.getChat(String(chatId)) : null
+  return c && !hiddenFor(req).includes(c.number_id) ? c : null
 }
 const sentBy = (req: Request) => (req.actor!.type === 'user' ? `user:${req.actor!.id}` : 'api')
 
@@ -99,7 +110,8 @@ api.post('/hooks/:id/:token', async (req, res) => {
   const auto = getAutomation(String(req.params.id))
   if (!auto || auto.hook_token !== req.params.token) throw new HttpError(404, 'Unknown hook')
   if (!auto.enabled || auto.trigger.type !== 'webhook') throw new HttpError(409, 'This automation is off or does not use the webhook trigger')
-  const chat = req.body?.chat_id ? core.getChat(String(req.body.chat_id)) : null
+  let chat = req.body?.chat_id ? core.getChat(String(req.body.chat_id)) : null
+  if (chat && core.isPrivateNumber(chat.number_id)) chat = null
   const run = await executeAutomation(auto, buildContext({ webhook: req.body, chat }), 'webhook')
   res.json({ status: run.status, steps: run.steps })
 })
@@ -123,6 +135,9 @@ api.use((req, res, next) => {
 })
 api.get('/audit', admin, (_req, res) => res.json(db.prepare('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 200').all()))
 
+api.use('/chats/:id', (req, _res, next) => { if (!visibleChat(req, req.params.id)) throw new HttpError(404, 'Chat not found'); next() })
+api.use('/numbers/:id', (req, _res, next) => { if (hiddenFor(req).includes(String(req.params.id))) throw new HttpError(404, 'Not found'); next() })
+
 api.get('/me', (req, res) => {
   const user = req.actor!.type === 'user' ? publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.actor!.id)) : { id: req.actor!.id, name: req.actor!.name, role: 'admin', api_key: true }
   res.json({ user, workspace: getSetting('workspace'), ai_configured: aiConfigured() })
@@ -145,7 +160,13 @@ api.post('/me/password', (req, res) => {
 api.get('/events', (req, res) => {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' })
   res.write(': connected\n\n')
-  const on = (e: AppEvent) => res.write(`event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`)
+  const on = (e: AppEvent) => {
+    const d: any = e.data || {}
+    const numberId = d.chat?.number_id ?? (e.event === 'number.status' ? d.id : d.message?.chat_id ? core.getChat(d.message.chat_id)?.number_id : d.ticket?.chat_id ? core.getChat(d.ticket.chat_id)?.number_id : null)
+    if (numberId && hiddenFor(req).includes(numberId)) return
+    if (e.event === 'automation.run') return res.write(`event: ${e.event}\ndata: ${JSON.stringify({ automation_id: d.automation_id, status: d.status })}\n\n`)
+    res.write(`event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`)
+  }
   const beat = setInterval(() => res.write(': ping\n\n'), 25_000)
   bus.on('event', on)
   req.on('close', () => { clearInterval(beat); bus.off('event', on) })
@@ -173,23 +194,33 @@ api.patch('/users/:id', admin, (req, res) => {
 })
 api.delete('/users/:id', admin, (req, res) => {
   if (req.params.id === req.actor!.id) bad('You cannot remove yourself')
+  if (core.listNumbers().some((n: any) => n.owner_ids.length === 1 && n.owner_ids[0] === req.params.id)) bad('This person is the only one who can see a private number. They must share or remove that number first.')
   db.prepare('UPDATE chats SET assignee_id = NULL WHERE assignee_id = ?').run(req.params.id)
   db.prepare('DELETE FROM users WHERE id = ?').run(req.params.id)
   res.json({ ok: true })
 })
 
 // ---------- numbers ----------
-api.get('/numbers', (_req, res) => res.json(core.listNumbers()))
+api.get('/numbers', (req, res) => { const hide = hiddenFor(req); res.json(core.listNumbers().filter((n: any) => !hide.includes(n.id))) })
+function ownersInput(req: Request, v: unknown): string | null {
+  if (!Array.isArray(v)) return null
+  const ids = [...new Set(v.map(String))].filter((u) => db.prepare('SELECT 1 FROM users WHERE id = ?').get(u))
+  if (ids.length && !req.actor!.userId) bad('Private numbers must be set up by a person, not an API key')
+  // Whoever makes a number private always stays on its list, so nobody can lock themselves (or everyone) out.
+  if (ids.length && !ids.includes(req.actor!.userId!)) ids.push(req.actor!.userId!)
+  return JSON.stringify(ids)
+}
 api.post('/numbers', admin, async (req, res) => {
   const kind = req.body.kind === 'sandbox' ? 'sandbox' : 'whatsapp'
   const n = { id: id('num'), name: str(req.body.name, 'Name'), kind }
-  db.prepare('INSERT INTO numbers(id, name, kind, status, created_at) VALUES(?,?,?,?,?)').run(n.id, n.name, kind, 'connecting', now())
+  db.prepare('INSERT INTO numbers(id, name, kind, status, owner_ids, created_at) VALUES(?,?,?,?,?,?)').run(n.id, n.name, kind, 'connecting', ownersInput(req, req.body.owner_ids), now())
   await core.startNumber(n)
   res.json(core.numberView(core.getNumber(n.id)))
 })
 api.patch('/numbers/:id', admin, (req, res) => {
   const n = need(core.getNumber(String(req.params.id)))
-  db.prepare('UPDATE numbers SET name = ?, ai_enabled = ? WHERE id = ?').run(req.body.name || n.name, req.body.ai_enabled == null ? n.ai_enabled : req.body.ai_enabled ? 1 : 0, n.id)
+  db.prepare('UPDATE numbers SET name = ?, ai_enabled = ?, owner_ids = ? WHERE id = ?').run(req.body.name || n.name, req.body.ai_enabled == null ? n.ai_enabled : req.body.ai_enabled ? 1 : 0, 'owner_ids' in req.body ? ownersInput(req, req.body.owner_ids) : n.owner_ids, n.id)
+  emit('number.status', core.numberView(core.getNumber(n.id)))
   res.json(core.numberView(core.getNumber(n.id)))
 })
 api.post('/numbers/:id/connect', admin, async (req, res) => {
@@ -224,7 +255,7 @@ api.post('/numbers/:id/simulate', (req, res) => {
 // ---------- chats & messages ----------
 api.get('/chats', (req, res) => {
   const q = req.query as Record<string, string>
-  res.json(core.listChats({ q: q.q, number_id: q.number_id, label: q.label, assignee: q.assignee === 'me' ? req.actor!.id : q.assignee, needs_reply: q.needs_reply === 'true', follow_up: q.follow_up === 'true', flagged: q.flagged === 'true', mentions: q.mentions === 'me' && req.actor!.type === 'user' ? req.actor!.name.split(' ')[0] : undefined, status: q.status, type: q.type, unread: q.unread === 'true', limit: Number(q.limit) || undefined }))
+  res.json(core.listChats({ exclude_numbers: hiddenFor(req), q: q.q, number_id: q.number_id, label: q.label, assignee: q.assignee === 'me' ? req.actor!.id : q.assignee, needs_reply: q.needs_reply === 'true', follow_up: q.follow_up === 'true', flagged: q.flagged === 'true', mentions: q.mentions === 'me' && req.actor!.type === 'user' ? req.actor!.name.split(' ')[0] : undefined, status: q.status, type: q.type, unread: q.unread === 'true', limit: Number(q.limit) || undefined }))
 })
 api.get('/chats/:id', (req, res) => res.json(need(core.getChat(req.params.id), 'Chat not found')))
 api.patch('/chats/:id', (req, res) => {
@@ -263,13 +294,15 @@ api.post('/chats/:id/ai/summary', async (req, res) => {
 })
 /** Send to a phone number directly, creating the chat if needed. */
 api.post('/messages', async (req, res) => {
-  const chat = req.body.chat_id ? need(core.getChat(String(req.body.chat_id)), 'Chat not found')
+  if (!req.body.chat_id && hiddenFor(req).includes(String(req.body.number_id))) throw new HttpError(404, 'Number not found')
+  const chat = req.body.chat_id ? need(visibleChat(req, req.body.chat_id), 'Chat not found')
     : await core.chatForPhone(str(req.body.number_id, 'number_id (or chat_id)'), str(req.body.to, 'to'), req.body.name).catch((e) => bad(e.message))
   res.json(core.sendMessage({ chatId: chat.id, text: str(req.body.text, 'text'), sentBy: sentBy(req), senderName: req.actor!.name }).message)
 })
-api.post('/messages/:id/flag', (req, res) => res.json(need(core.setFlag(req.params.id, req.body.flagged !== false), 'Message not found')))
+api.post('/messages/:id/flag', (req, res) => { need(visibleChat(req, core.getMessage(req.params.id)?.chat_id), 'Message not found'); res.json(core.setFlag(req.params.id, req.body.flagged !== false)) })
 api.get('/media/:id', (req, res) => {
   const m = need(core.getMessage(req.params.id))
+  need(visibleChat(req, m.chat_id))
   if (!m.media_path || !fs.existsSync(m.media_path)) throw new HttpError(404, 'No media')
   const mime = String(m.media_mime || '').split(';')[0].trim().toLowerCase()
   const inline = /^(image\/(png|jpe?g|gif|webp)|video\/(mp4|webm|3gpp|quicktime)|audio\/[\w.+-]+|application\/pdf)$/.test(mime)
@@ -303,15 +336,18 @@ api.delete('/quick-replies/:id', (req, res) => { db.prepare('DELETE FROM quick_r
 api.get('/tickets', (req, res) => {
   const where: string[] = [], args: any[] = []
   for (const k of ['status', 'chat_id', 'assignee_id']) if (req.query[k]) { where.push(`t.${k} = ?`); args.push(req.query[k]) }
+  const hide = hiddenFor(req)
+  where.push(notIn(hide, 'c.number_id')); args.push(...hide)
   res.json(db.prepare(`SELECT t.*, c.name AS chat_name FROM tickets t LEFT JOIN chats c ON c.id = t.chat_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY t.created_at DESC LIMIT 500`).all(...args))
 })
-api.post('/tickets', (req, res) => res.json(core.createTicket({ chatId: req.body.chat_id, messageId: req.body.message_id, title: str(req.body.title, 'Title'), description: req.body.description, priority: req.body.priority, assigneeId: req.body.assignee_id, createdBy: sentBy(req) })))
+const ticketFor = (req: Request) => { const t = need(core.getTicket(String(req.params.id)), 'Ticket not found'); if (t.chat_id && !visibleChat(req, t.chat_id)) throw new HttpError(404, 'Ticket not found'); return t }
+api.post('/tickets', (req, res) => { if (req.body.chat_id) need(visibleChat(req, req.body.chat_id), 'Chat not found'); res.json(core.createTicket({ chatId: req.body.chat_id, messageId: req.body.message_id, title: str(req.body.title, 'Title'), description: req.body.description, priority: req.body.priority, assigneeId: req.body.assignee_id, createdBy: sentBy(req) })) })
 api.patch('/tickets/:id', (req, res) => {
-  need(core.getTicket(req.params.id), 'Ticket not found')
+  ticketFor(req)
   if (req.body.status && !['open', 'in_progress', 'resolved'].includes(req.body.status)) bad('status must be open, in_progress or resolved')
   res.json(core.updateTicket(req.params.id, req.body))
 })
-api.delete('/tickets/:id', (req, res) => { db.prepare('DELETE FROM tickets WHERE id = ?').run(req.params.id); res.json({ ok: true }) })
+api.delete('/tickets/:id', (req, res) => { ticketFor(req); db.prepare('DELETE FROM tickets WHERE id = ?').run(req.params.id); res.json({ ok: true }) })
 
 // ---------- automations ----------
 function validAutomation(b: any) {
@@ -329,10 +365,10 @@ api.get('/automations', (_req, res) => res.json(listAutomations()))
 api.post('/automations', (req, res) => { str(req.body.name, 'Name'); if (!req.body.actions) bad('Add at least one action'); res.json(saveAutomation(validAutomation(req.body))) })
 api.put('/automations/:id', (req, res) => { const cur = need(getAutomation(req.params.id)); res.json(saveAutomation({ ...validAutomation(req.body), name: req.body.name || cur.name }, cur.id)) })
 api.delete('/automations/:id', (req, res) => { db.prepare('DELETE FROM automations WHERE id = ?').run(req.params.id); res.json({ ok: true }) })
-api.get('/automations/:id/runs', (req, res) => res.json((db.prepare('SELECT * FROM automation_runs WHERE automation_id = ? ORDER BY created_at DESC LIMIT 50').all(req.params.id) as any[]).map((r) => ({ ...r, log: JSON.parse(r.log) }))))
+api.get('/automations/:id/runs', (req, res) => res.json((db.prepare('SELECT * FROM automation_runs WHERE automation_id = ? ORDER BY created_at DESC LIMIT 50').all(req.params.id) as any[]).filter((r) => !r.chat_id || visibleChat(req, r.chat_id)).map((r) => ({ ...r, log: JSON.parse(r.log) }))))
 api.post('/automations/:id/run', async (req, res) => {
   const auto = need(getAutomation(req.params.id))
-  const chat = req.body?.chat_id ? core.getChat(String(req.body.chat_id)) : null
+  const chat = req.body?.chat_id ? need(visibleChat(req, req.body.chat_id), 'Chat not found') : null
   res.json(await executeAutomation(auto, buildContext({ chat, message: req.body?.text ? { text: req.body.text, sender_name: chat?.name } : undefined }), 'manual run'))
 })
 
@@ -411,11 +447,11 @@ api.post('/ai/test', async (req, res) => {
 })
 /** Workspace assistant for teammates: bulk actions and lookups in plain language. */
 api.post('/assistant', async (req, res) => {
-  const r = await assistant(turnsOf(req.body)).catch((e) => bad(e.message))
+  const r = await assistant(turnsOf(req.body), hiddenFor(req)).catch((e) => bad(e.message))
   res.json({ text: r.text, steps: r.trace.map((t) => ({ tool: t.tool, input: t.input })) })
 })
 api.get('/ai/personalities', (_req, res) => res.json(Object.entries(PERSONALITIES).map(([key, p]) => ({ key, ...p }))))
-api.get('/ai/logs', (_req, res) => res.json((db.prepare('SELECT l.*, c.name AS chat_name FROM ai_logs l LEFT JOIN chats c ON c.id = l.chat_id ORDER BY l.created_at DESC LIMIT 100').all() as any[]).map((l) => ({ ...l, trace: JSON.parse(l.trace) }))))
+api.get('/ai/logs', (req, res) => res.json((db.prepare('SELECT l.*, c.name AS chat_name FROM ai_logs l LEFT JOIN chats c ON c.id = l.chat_id ORDER BY l.created_at DESC LIMIT 100').all() as any[]).filter((l) => !l.chat_id || visibleChat(req, l.chat_id)).map((l) => ({ ...l, trace: JSON.parse(l.trace) }))))
 api.get('/ai/training', (_req, res) => res.json(db.prepare('SELECT * FROM training_runs ORDER BY created_at DESC LIMIT 30').all()))
 api.post('/ai/training/run', admin, async (_req, res) => res.json(await runTraining('manual')))
 
@@ -483,7 +519,7 @@ api.get('/api-keys', admin, (_req, res) => res.json(db.prepare('SELECT id, name,
 api.post('/api-keys', admin, (req, res) => {
   const key = `sb_${token(30)}`
   const row = { id: id('key'), name: str(req.body.name, 'Name'), prefix: key.slice(0, 9) }
-  db.prepare('INSERT INTO api_keys(id, name, key_hash, prefix, created_at) VALUES(?,?,?,?,?)').run(row.id, row.name, sha256(key), row.prefix, now())
+  db.prepare('INSERT INTO api_keys(id, name, key_hash, prefix, user_id, created_at) VALUES(?,?,?,?,?,?)').run(row.id, row.name, sha256(key), row.prefix, req.actor!.userId, now())
   res.json({ ...row, key })
 })
 api.delete('/api-keys/:id', admin, (req, res) => { db.prepare('DELETE FROM api_keys WHERE id = ?').run(req.params.id); res.json({ ok: true }) })
@@ -501,14 +537,15 @@ api.get('/webhooks/:id/deliveries', admin, (req, res) => res.json(db.prepare('SE
 
 // ---------- scheduled messages & broadcasts ----------
 const schedView = (s: any) => ({ ...s, chat_ids: JSON.parse(s.chat_ids) })
-api.get('/scheduled', (_req, res) => res.json((db.prepare('SELECT * FROM scheduled ORDER BY send_at DESC LIMIT 200').all() as any[]).map(schedView)))
+api.get('/scheduled', (req, res) => res.json((db.prepare('SELECT * FROM scheduled ORDER BY send_at DESC LIMIT 200').all() as any[]).map(schedView).filter((s) => { const known = s.chat_ids.filter((c: string) => core.getChat(c)); return !known.length || known.some((c: string) => visibleChat(req, c)) })))
 api.post('/scheduled', async (req, res) => {
-  const chatIds: string[] = Array.isArray(req.body.chat_ids) ? req.body.chat_ids.filter((c: any) => core.getChat(String(c))) : []
+  const chatIds: string[] = Array.isArray(req.body.chat_ids) ? req.body.chat_ids.filter((c: any) => visibleChat(req, c)) : []
   // Typed or pasted numbers: one per entry, optionally "number, name". Each becomes a chat on the chosen sending number.
   const skipped: { phone: string; reason: string }[] = []
   const entries: string[] = (Array.isArray(req.body.phones) ? req.body.phones : []).map((x: any) => String(x).trim()).filter(Boolean).slice(0, 1000)
   if (entries.length) {
     const numberId = str(req.body.number_id, 'Choose which number to send from')
+    if (hiddenFor(req).includes(numberId)) throw new HttpError(404, 'That sending number no longer exists')
     need(core.getNumber(numberId), 'That sending number no longer exists')
     for (const entry of entries) {
       const [rawPhone, ...rest] = entry.split(/[,;\t]/)
@@ -541,6 +578,8 @@ api.get('/backups', admin, (_req, res) => res.json(listBackups()))
 api.post('/backups', admin, async (req, res) => res.json(await createBackup({ media: !!req.body?.media })))
 /** `latest` makes a fresh archive on the spot, so a scheduled download from another machine is always current. */
 api.get('/backups/:name', admin, async (req, res) => {
+  // A backup contains every chat, so only someone who may see every number can take one out.
+  if (hiddenFor(req).length) throw new HttpError(403, 'Backups include private numbers you cannot see. Ask an owner of those numbers to download it, or use an API key they created.')
   const name = req.params.name === 'latest' ? (await createBackup({ media: req.query.media === 'true' })).name : String(req.params.name)
   const file = backupPath(name) ?? (() => { throw new HttpError(404, 'No such backup') })()
   res.download(file, name)
@@ -552,9 +591,10 @@ api.get('/export/:kind', (req, res) => {
   const users = Object.fromEntries((db.prepare('SELECT id, name FROM users').all() as any[]).map((u) => [u.id, u.name]))
   const iso = (t: number | null) => (t ? new Date(t).toISOString() : '')
   let rows: Record<string, unknown>[]
-  if (req.params.kind === 'chats.csv') rows = core.listChats({ limit: 500 }).map((c: any) => ({ id: c.id, name: c.name, phone: c.phone, type: c.type, status: c.status, assignee: users[c.assignee_id] || '', labels: c.labels.map((l: any) => l.name).join('; '), unread: c.unread, last_message_at: iso(c.last_message_at), last_message: c.last_message_preview, properties: Object.keys(c.props).length ? c.props : '' }))
-  else if (req.params.kind === 'tickets.csv') rows = (db.prepare('SELECT t.*, c.name AS chat_name FROM tickets t LEFT JOIN chats c ON c.id = t.chat_id ORDER BY t.created_at DESC').all() as any[]).map((t) => ({ number: t.seq, title: t.title, description: t.description, status: t.status, priority: t.priority, assignee: users[t.assignee_id] || '', chat: t.chat_name, created_by: t.created_by, created_at: iso(t.created_at), updated_at: iso(t.updated_at) }))
-  else if (req.params.kind === 'messages.csv') rows = (db.prepare(`SELECT m.*, c.name AS chat_name FROM messages m JOIN chats c ON c.id = m.chat_id ${req.query.chat_id ? 'WHERE m.chat_id = ?' : ''} ORDER BY m.created_at DESC LIMIT 20000`).all(...(req.query.chat_id ? [req.query.chat_id] : [])) as any[]).map((m) => ({ chat: m.chat_name, direction: m.direction, from: m.sender_name, type: m.type, text: m.text, status: m.status, sent_by: m.sent_by, at: iso(m.created_at) }))
+  const hide = hiddenFor(req)
+  if (req.params.kind === 'chats.csv') rows = core.listChats({ limit: 500, exclude_numbers: hide }).map((c: any) => ({ id: c.id, name: c.name, phone: c.phone, type: c.type, status: c.status, assignee: users[c.assignee_id] || '', labels: c.labels.map((l: any) => l.name).join('; '), unread: c.unread, last_message_at: iso(c.last_message_at), last_message: c.last_message_preview, properties: Object.keys(c.props).length ? c.props : '' }))
+  else if (req.params.kind === 'tickets.csv') rows = (db.prepare(`SELECT t.*, c.name AS chat_name FROM tickets t LEFT JOIN chats c ON c.id = t.chat_id WHERE ${notIn(hide, 'c.number_id')} ORDER BY t.created_at DESC`).all(...hide) as any[]).map((t) => ({ number: t.seq, title: t.title, description: t.description, status: t.status, priority: t.priority, assignee: users[t.assignee_id] || '', chat: t.chat_name, created_by: t.created_by, created_at: iso(t.created_at), updated_at: iso(t.updated_at) }))
+  else if (req.params.kind === 'messages.csv') rows = (db.prepare(`SELECT m.*, c.name AS chat_name FROM messages m JOIN chats c ON c.id = m.chat_id WHERE ${notIn(hide, 'c.number_id')} ${req.query.chat_id ? 'AND m.chat_id = ?' : ''} ORDER BY m.created_at DESC LIMIT 20000`).all(...hide, ...(req.query.chat_id ? [req.query.chat_id] : [])) as any[]).map((m) => ({ chat: m.chat_name, direction: m.direction, from: m.sender_name, type: m.type, text: m.text, status: m.status, sent_by: m.sent_by, at: iso(m.created_at) }))
   else throw new HttpError(404, 'Unknown export. Use chats.csv, tickets.csv or messages.csv')
   const head = Object.keys(rows[0] || { empty: '' })
   res.setHeader('content-type', 'text/csv; charset=utf-8')
@@ -566,7 +606,8 @@ api.get('/analytics', (req, res) => {
   const span = [7, 30, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 7
   const since = now() - span * 86_400_000
   const one = (sql: string, ...a: any[]) => (db.prepare(sql).get(...a) as any).n as number
-  const msgs = db.prepare(`SELECT chat_id, direction, created_at, sent_by FROM messages WHERE created_at >= ? AND direction != 'note' ORDER BY chat_id, created_at`).all(since) as any[]
+  const hide = hiddenFor(req)
+  const msgs = db.prepare(`SELECT m.chat_id, m.direction, m.created_at, m.sent_by FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.created_at >= ? AND m.direction != 'note' AND ${notIn(hide, 'c.number_id')} ORDER BY m.chat_id, m.created_at`).all(since, ...hide) as any[]
   const days: Record<string, { in: number; out: number }> = {}
   const team: Record<string, { sent: number; waits: number[]; chats: Set<string> }> = {}
   for (let i = span - 1; i >= 0; i--) days[new Date(now() - i * 86_400_000).toISOString().slice(0, 10)] = { in: 0, out: 0 }

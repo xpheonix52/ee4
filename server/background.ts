@@ -3,7 +3,7 @@ import { db, id, now } from './db.js'
 import { bus, type AppEvent } from './bus.js'
 import { sendMessage } from './core.js'
 import { buildContext, executeAutomation, listAutomations, localNow, render, runAutomations, runTimedAutomations } from './automations.js'
-import { addNote, clearFlags, getChat, looksImportant, setFlag, updateChat } from './core.js'
+import { addNote, clearFlags, getChat, isPrivateNumber, looksImportant, setFlag, updateChat } from './core.js'
 import { getSetting } from './db.js'
 import { aiConfigured, aiShouldFlag } from './ai.js'
 import { maybeAutoReply, snoozeAgent } from './ai.js'
@@ -33,7 +33,9 @@ const WEBHOOK_EVENTS = ['message.received', 'message.sent', 'message.updated', '
 
 export function startBackground() {
   bus.on('event', (evt: AppEvent) => {
-    if (WEBHOOK_EVENTS.includes(evt.event)) {
+    const d: any = evt.data || {}
+    const privateEvent = isPrivateNumber(d.chat?.number_id ?? (evt.event === 'number.status' ? d.id : d.message?.chat_id ? getChat(d.message.chat_id)?.number_id : null))
+    if (WEBHOOK_EVENTS.includes(evt.event) && !privateEvent) {
       for (const hook of db.prepare('SELECT * FROM webhooks WHERE enabled = 1').all() as any[]) {
         const events: string[] = JSON.parse(hook.events)
         if (events.includes('*') || events.includes(evt.event)) deliver(hook, evt).catch(() => {})

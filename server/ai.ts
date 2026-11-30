@@ -282,10 +282,10 @@ export async function generate(prompt: string, opts: { chatId?: string; useKnowl
 }
 
 /** Workspace assistant for the team: the same tools the MCP server exposes, driven from inside the app. */
-export async function assistant(turns: Turn[]) {
+export async function assistant(turns: Turn[], hidden: string[] = []) {
   const { buildMcpServer } = await import('./mcp.js')
   const [a, b] = InMemoryTransport.createLinkedPair()
-  const server = buildMcpServer()
+  const server = buildMcpServer(hidden)
   const client = new Client({ name: 'switchboard-assistant', version: '0.1.0' })
   await Promise.all([server.connect(a), client.connect(b)])
   try {

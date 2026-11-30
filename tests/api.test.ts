@@ -611,6 +611,80 @@ test('monitoring: unanswered chats, quiet customers, follow-up reminders, messag
   assert.deepEqual((await app.ok('GET', '/chats?q=Fixed it for you')).map((c: any) => c.id), [vic.id])
 })
 
+test('private numbers: only their owners can see or reach anything on them', async () => {
+  // Olivia-style owner = `app` (admin). `dev` is a second ADMIN: being admin must not be enough.
+  await app.ok('POST', '/users', { name: 'Dev Two', email: 'dev2@test.dev', password: 'password123', role: 'admin' })
+  const dev = new App(app.port, app.dataDir)
+  await dev.ok('POST', '/auth/login', { email: 'dev2@test.dev', password: 'password123' })
+  const devKey = (await dev.ok('POST', '/api-keys', { name: 'Dev key' })).key
+  const myKey = (await app.ok('POST', '/api-keys', { name: 'My key' })).key
+  const me = (await app.ok('GET', '/me')).user
+
+  const priv = await app.ok('POST', '/numbers', { name: 'My personal', kind: 'sandbox', owner_ids: [me.id] })
+  assert.equal(priv.private, true); assert.deepEqual(priv.owner_ids, [me.id])
+  await until(async () => (await app.ok('GET', '/numbers')).find((n: any) => n.id === priv.id)?.status === 'connected', 'private number up')
+  // Live updates: the other admin is listening while a private message arrives.
+  const seen: string[] = []
+  const ctl = new AbortController()
+  fetch(`${app.url}/api/v1/events`, { headers: { cookie: dev.cookie }, signal: ctl.signal }).then(async (r) => { const rd = r.body!.getReader(); for (;;) { const { value, done } = await rd.read(); if (done) break; seen.push(Buffer.from(value).toString()) } }).catch(() => {})
+  await sleep(100)
+  await app.ok('POST', '/automations', { name: 'Must not touch private', trigger: { type: 'message.received' }, conditions: [{ field: 'message.text', op: 'contains', value: 'secret-dinner' }], actions: [{ type: 'send_message', text: 'AUTOMATION LEAK' }] })
+  await app.ok('POST', `/numbers/${priv.id}/simulate`, { from: '15559001', name: 'Mum', text: 'secret-dinner at 8? Can you come?' })
+  const mine = await until(async () => (await app.ok('GET', '/chats?q=15559001'))[0], 'owner sees the private chat')
+  const msg = (await messages(mine.id))[0]
+  await app.ok('POST', '/tickets', { chat_id: mine.id, title: 'Private ticket' })
+  await sleep(400)
+  ctl.abort()
+
+  // Owner: everything works, including through a key they created.
+  assert.equal((await app.ok('GET', '/chats', undefined, { key: myKey })).some((c: any) => c.id === mine.id), true)
+  assert.equal((await outbound(mine.id)).length, 0, 'team automations never act on a private number')
+
+  // The other admin, by session and by their own API key: the number and everything on it does not exist.
+  for (const who of [{}, { key: devKey }] as { key?: string }[]) {
+    const as = (method: string, path: string, body?: any) => (who.key ? app.req(method, path, body, who as any) : dev.req(method, path, body))
+    assert.ok(!(await as('GET', '/numbers')).body.some((n: any) => n.id === priv.id))
+    assert.ok(!(await as('GET', '/chats?limit=500')).body.some((c: any) => c.id === mine.id))
+    assert.equal((await as('GET', '/chats?q=secret-dinner')).body.length, 0, 'search must not find private messages')
+    for (const [m, p, b] of [['GET', `/chats/${mine.id}`], ['GET', `/chats/${mine.id}/messages`], ['POST', `/chats/${mine.id}/messages`, { text: 'hi' }], ['PATCH', `/chats/${mine.id}`, { status: 'closed' }], ['POST', `/chats/${mine.id}/ai/draft`, {}],
+      ['POST', `/messages/${msg.id}/flag`, {}], ['PATCH', `/numbers/${priv.id}`, { owner_ids: [] }], ['POST', `/numbers/${priv.id}/simulate`, { from: '1', text: 'x' }], ['DELETE', `/numbers/${priv.id}`],
+      ['POST', '/messages', { chat_id: mine.id, text: 'hi' }], ['POST', '/messages', { number_id: priv.id, to: '15559002', text: 'hi' }], ['POST', '/tickets', { chat_id: mine.id, title: 'x' }]] as any[])
+      assert.equal((await as(m, p, b)).status, 404, `${m} ${p}`)
+    assert.ok(!(await as('GET', '/tickets')).body.some((t: any) => t.title === 'Private ticket'))
+    assert.ok(!String((await as('GET', '/export/messages.csv')).body).includes('secret-dinner'))
+    assert.ok(!String((await as('GET', '/export/chats.csv')).body).includes('Mum'))
+    assert.equal((await as('POST', '/scheduled', { chat_ids: [mine.id], text: 'x' })).status, 400)
+    assert.equal((await as('GET', '/backups/latest')).status, 403, 'a full backup would contain the private chats')
+  }
+  assert.ok(!seen.join('').includes('secret-dinner') && !seen.join('').includes('Mum'), 'nothing private in the other admin live stream')
+  assert.equal((await fetch(`${app.url}/api/v1/media/${msg.id}`, { headers: { cookie: dev.cookie } })).status, 404)
+
+  // MCP and the in-app assistant follow the same rule.
+  const mcp = async (key: string) => { const c = new Client({ name: 't', version: '1' }); await c.connect(new StreamableHTTPClientTransport(new URL(`${app.url}/mcp?key=${key}`))); return c }
+  const devMcp = await mcp(devKey), myMcp = await mcp(myKey)
+  const text = async (c: Client, name: string, args: any) => ((await c.callTool({ name, arguments: args })) as any)
+  assert.ok(!(await text(devMcp, 'list_chats', { limit: 100 })).content[0].text.includes('Mum'))
+  assert.equal((await text(devMcp, 'get_chat_messages', { chat_id: mine.id })).isError, true)
+  assert.equal((await text(devMcp, 'send_message', { chat_id: mine.id, text: 'x' })).isError, true)
+  // The owner can ask "who is waiting on me?" and reply through MCP: the Claude workflow.
+  const waiting = JSON.parse((await text(myMcp, 'list_chats', { needs_reply: true, number_id: priv.id })).content[0].text)
+  assert.deepEqual(waiting.map((c: any) => c.name), ['Mum'])
+  await text(myMcp, 'send_message', { chat_id: mine.id, text: 'Yes, see you at 8!' })
+  await until(async () => (await outbound(mine.id)).some((m: any) => m.text === 'Yes, see you at 8!' && m.sent_by === 'mcp'), 'reply via MCP')
+  assert.equal(JSON.parse((await text(myMcp, 'list_chats', { needs_reply: true, number_id: priv.id })).content[0].text).length, 0)
+  await devMcp.close(); await myMcp.close()
+
+  // The owner cannot be removed while they are the only one with access; sharing and un-sharing works.
+  assert.equal((await dev.req('DELETE', `/users/${me.id}`)).status, 400)
+  const devUser = (await app.ok('GET', '/users')).find((u: any) => u.email === 'dev2@test.dev')
+  await app.ok('PATCH', `/numbers/${priv.id}`, { owner_ids: [devUser.id] })
+  assert.deepEqual((await app.ok('GET', '/numbers')).find((n: any) => n.id === priv.id).owner_ids.sort(), [devUser.id, me.id].sort(), 'whoever shares stays on the list')
+  assert.equal((await dev.req('GET', `/chats/${mine.id}`)).status, 200)
+  await app.ok('PATCH', `/numbers/${priv.id}`, { owner_ids: [me.id] })
+  assert.equal((await dev.req('GET', `/chats/${mine.id}`)).status, 404)
+  assert.equal((await app.ok('GET', '/backups/latest', undefined, { key: myKey })).length > 0, true)
+})
+
 test('backups: create, list, download from another machine, and the archive really contains the data', async () => {
   const { execFileSync } = await import('node:child_process')
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path')
@@ -618,7 +692,8 @@ test('backups: create, list, download from another machine, and the archive real
   assert.match(made.name, /^switchboard-.*\.tar\.gz$/); assert.ok(made.size > 1000)
   assert.equal((await app.ok('GET', '/backups'))[0].name, made.name)
   // Fetched with an API key, the way a scheduled job on another computer would.
-  const res = await fetch(`${app.url}/api/v1/backups/latest`, { headers: { authorization: `Bearer ${apiKey}` } })
+  const ownerKey = (await app.ok('POST', '/api-keys', { name: 'Backups' })).key
+  const res = await fetch(`${app.url}/api/v1/backups/latest`, { headers: { authorization: `Bearer ${ownerKey}` } })
   assert.equal(res.status, 200)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-restore-'))
   fs.writeFileSync(path.join(dir, 'b.tar.gz'), Buffer.from(await res.arrayBuffer()))

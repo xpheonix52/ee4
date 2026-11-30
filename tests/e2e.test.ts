@@ -54,15 +54,24 @@ test('connect a sandbox number', async () => {
   await page.getByLabel('Name').fill('Demo line')
   await page.getByRole('button', { name: 'Create sandbox number' }).click()
   await page.getByTestId('number-card').getByText('Connected').waitFor()
+  // A second, private number that only its creator may see.
+  await page.getByRole('button', { name: 'Add number' }).first().click()
+  await page.getByRole('button', { name: /Sandbox number/ }).click()
+  await page.getByLabel('Name').fill('My personal')
+  await page.getByRole('button', { name: /Only me/ }).click()
+  await page.getByRole('button', { name: 'Create sandbox number' }).click()
+  await see('Private · only you')
   await shot('02-numbers')
+  const personal = (await app.ok('GET', '/numbers')).find((n: any) => n.name === 'My personal')
+  await app.ok('POST', `/numbers/${personal.id}/simulate`, { from: '15558888', name: 'Private Friend', text: 'dinner tonight?' })
 })
 
 test('inbox: live incoming message, reply, note, label, ticket', async () => {
   await nav('Inbox')
-  await see('No chats yet')
+  await page.getByTestId('chat-list').getByText('Private Friend', { exact: true }).waitFor()
   await customer('Hi, is anyone there?')
   await page.getByTestId('chat-list').getByText('Maya', { exact: true }).waitFor()
-  await page.getByTestId('unread-badge').getByText('1').waitFor()
+  await page.getByTestId('unread-badge').getByText('2').waitFor() // Maya plus the private chat
   await page.getByTestId('chat-list').getByText('Maya', { exact: true }).click()
   await page.getByTestId('messages').getByText('Hi, is anyone there?').waitFor()
 
@@ -71,7 +80,7 @@ test('inbox: live incoming message, reply, note, label, ticket', async () => {
   const mine = page.getByTestId('messages').locator('div', { hasText: 'Hello Maya, how can I help?' }).last()
   await mine.waitFor()
   await page.getByTestId('messages').getByLabel('Delivered').first().waitFor()
-  assert.equal(await page.getByTestId('unread-badge').count(), 0, 'opening the chat clears the unread badge')
+  await page.getByTestId('unread-badge').getByText('1').waitFor() // opening Maya's chat cleared hers
 
   // The sandbox bar lets a person play the customer straight from the UI.
   await page.getByLabel('Simulate customer message').fill('What does it cost?')
@@ -377,6 +386,13 @@ test('team: add a teammate who can work the inbox but not admin areas', async ()
   await page.getByLabel('Password').fill('agent-pass-123')
   await page.getByRole('button', { name: 'Sign in' }).click()
   await see('Hi Sam')
+  // Sam can sign in, but the owner's private number and its chats are simply not there.
+  await nav('Numbers')
+  await page.getByTestId('number-card').getByText('Demo line').waitFor()
+  assert.equal(await page.getByText('My personal').count(), 0)
+  await nav('Inbox')
+  await page.getByTestId('chat-list').getByText('Maya', { exact: true }).waitFor()
+  assert.equal(await page.getByText('Private Friend').count(), 0)
   await nav('API & MCP')
   await see('Only admins can manage API keys and webhooks.')
   await nav('Inbox')

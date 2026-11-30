@@ -19,7 +19,8 @@ export async function runTraining(trigger: 'manual' | 'scheduled') {
   try {
     if (!aiConfigured()) throw new Error('Add an AI provider key first')
     const since = now() - WEEK
-    const chats = db.prepare(`SELECT DISTINCT chat_id FROM messages WHERE created_at >= ? AND direction = 'out' AND (sent_by LIKE 'user:%' OR sent_by = 'phone') LIMIT 60`).all(since) as { chat_id: string }[]
+    // Private numbers are personal: nothing from them may end up in the shared knowledge hub.
+    const chats = db.prepare(`SELECT DISTINCT m.chat_id FROM messages m JOIN chats c ON c.id = m.chat_id JOIN numbers n ON n.id = c.number_id WHERE m.created_at >= ? AND m.direction = 'out' AND (m.sent_by LIKE 'user:%' OR m.sent_by = 'phone') AND (n.owner_ids IS NULL OR n.owner_ids = '[]') LIMIT 60`).all(since) as { chat_id: string }[]
     const known = new Set(listFaqs().flatMap((f) => f.questions.map(norm)))
     const status = getSetting('ai').selfLearnApproval ? 'review' : 'active'
     let learned = 0

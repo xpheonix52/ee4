@@ -8,9 +8,16 @@ import { BaileysTransport, SandboxTransport, type Incoming, type Transport } fro
 const transports = new Map<string, Transport>()
 const qrCodes = new Map<string, string>()
 
+const ownersOf = (n: any): string[] => { try { return JSON.parse(n?.owner_ids || '[]') } catch { return [] } }
 export function numberView(n: any) {
-  return { ...n, ai_enabled: !!n.ai_enabled, qr: qrCodes.get(n.id) || null }
+  const owner_ids = ownersOf(n)
+  return { ...n, ai_enabled: !!n.ai_enabled, qr: qrCodes.get(n.id) || null, owner_ids, private: owner_ids.length > 0 }
 }
+/** Private numbers this person may NOT see. `null` means "no person" (an old API key): every private number is hidden. */
+export function hiddenNumbers(userId: string | null): string[] {
+  return (db.prepare(`SELECT id, owner_ids FROM numbers WHERE owner_ids IS NOT NULL AND owner_ids != '[]'`).all() as any[]).filter((n) => !userId || !ownersOf(n).includes(userId)).map((n) => n.id)
+}
+export const isPrivateNumber = (numberId?: string | null) => !!numberId && ownersOf(db.prepare('SELECT owner_ids FROM numbers WHERE id = ?').get(numberId)).length > 0
 export const getNumber = (numberId: string) => db.prepare('SELECT * FROM numbers WHERE id = ?').get(numberId) as any
 export const listNumbers = () => (db.prepare('SELECT * FROM numbers ORDER BY created_at').all() as any[]).map(numberView)
 export const getTransport = (numberId: string) => transports.get(numberId)
@@ -74,7 +81,7 @@ export function messageView(m: any) {
 export const getChat = (chatId: string) => chatView(db.prepare('SELECT * FROM chats WHERE id = ?').get(chatId))
 export const getMessage = (messageId: string) => db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId) as any
 
-export function listChats(f: { flagged?: boolean; mentions?: string; follow_up?: boolean; needs_reply?: boolean; q?: string; number_id?: string; label?: string; assignee?: string; status?: string; unread?: boolean; type?: string; limit?: number }) {
+export function listChats(f: { exclude_numbers?: string[]; flagged?: boolean; mentions?: string; follow_up?: boolean; needs_reply?: boolean; q?: string; number_id?: string; label?: string; assignee?: string; status?: string; unread?: boolean; type?: string; limit?: number }) {
   const where: string[] = []
   const args: any[] = []
   if (f.q) {
@@ -82,6 +89,7 @@ export function listChats(f: { flagged?: boolean; mentions?: string; follow_up?:
     where.push(`(c.name LIKE ? OR c.phone LIKE ? OR c.last_message_preview LIKE ? OR EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id AND m.text LIKE ?))`)
     args.push(`%${f.q}%`, `%${f.q}%`, `%${f.q}%`, `%${f.q}%`)
   }
+  if (f.exclude_numbers?.length) { where.push(`c.number_id NOT IN (${f.exclude_numbers.map(() => '?').join(',')})`); args.push(...f.exclude_numbers) }
   if (f.follow_up) where.push('c.follow_up_at IS NOT NULL')
   if (f.flagged) where.push('EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id AND m.flagged = 1)')
   if (f.mentions) { where.push(`EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id AND m.direction = 'note' AND m.text LIKE ? AND m.created_at >= ?)`); args.push(`%@${f.mentions}%`, now() - 30 * 86_400_000) }

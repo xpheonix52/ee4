@@ -1,7 +1,7 @@
 import { db, id, now, getSetting, token, inBusinessHours, localNow } from './db.js'
 export { localNow }
 import { emit, type AppEvent } from './bus.js'
-import { addLabel, addNote, assignChat, autoReplyLimitReached, createTicket, getChat, getNumber, removeLabel, sendMessage, setFlag, updateChat, updateTicket } from './core.js'
+import { addLabel, addNote, assignChat, autoReplyLimitReached, createTicket, getChat, getNumber, isPrivateNumber, removeLabel, sendMessage, setFlag, updateChat, updateTicket } from './core.js'
 import { agentReply, generate } from './ai.js'
 
 export const TRIGGERS = ['message.received', 'message.sent', 'message.reaction', 'chat.waiting', 'chat.quiet', 'chat.created', 'ticket.created', 'ticket.updated', 'webhook', 'schedule'] as const
@@ -179,6 +179,9 @@ export async function runAutomations(evt: AppEvent) {
   if (evt.event === 'message.sent' && /^(automation|ai|broadcast|scheduled)/.test(evt.meta?.sentBy || '')) return false
   // Tickets raised from a reaction attach to the chat's open ticket instead of piling up duplicates.
   if (evt.event === 'ticket.created' && /^automation:/.test(evt.data.ticket?.created_by || '')) return false
+  // Team automations never act on a private (personal) number.
+  const evtChat = evt.data.chat || (evt.data.message?.chat_id ? getChat(evt.data.message.chat_id) : evt.data.ticket?.chat_id ? getChat(evt.data.ticket.chat_id) : null)
+  if (isPrivateNumber(evtChat?.number_id)) return false
   let replied = false
   for (const auto of listAutomations()) {
     if (!auto.enabled || auto.trigger.type !== evt.event) continue
@@ -216,7 +219,7 @@ export async function runTimedAutomations() {
     const waiting = auto.trigger.type === 'chat.waiting'
     const ms = waiting ? (Number(auto.trigger.minutes) || 30) * 60_000 : (Number(auto.trigger.hours) || 24) * 3_600_000
     const rows = db.prepare(`
-      SELECT m.* FROM chats c JOIN messages m ON m.id = (SELECT id FROM messages WHERE chat_id = c.id AND direction != 'note' ORDER BY created_at DESC, rowid DESC LIMIT 1)
+      SELECT m.* FROM chats c JOIN numbers n ON n.id = c.number_id AND (n.owner_ids IS NULL OR n.owner_ids = '[]') JOIN messages m ON m.id = (SELECT id FROM messages WHERE chat_id = c.id AND direction != 'note' ORDER BY created_at DESC, rowid DESC LIMIT 1)
       WHERE c.status = 'open' AND c.internal = 0 AND m.direction = ? AND m.status != 'failed' AND m.created_at <= ? AND m.created_at >= ?
         AND COALESCE(m.sent_by, '') != ?
         AND NOT EXISTS (SELECT 1 FROM automation_runs r WHERE r.automation_id = ? AND r.chat_id = c.id AND r.created_at >= m.created_at)

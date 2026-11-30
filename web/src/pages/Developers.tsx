@@ -53,7 +53,9 @@ export default function Developers() {
           <p className="text-sm text-slate-500">Let Claude, ChatGPT, Cursor or any MCP client read chats, send WhatsApp messages, manage tickets, search knowledge and build automations for you.</p>
           <div><div className="label">Server URL (Streamable HTTP)</div><CopyText text={`${base}/mcp`} /></div>
           <div><div className="label">Claude Code</div><CopyText text={`claude mcp add --transport http switchboard ${base}/mcp --header "Authorization: Bearer ${key}"`} /></div>
-          <div><div className="label">Clients that only accept a URL</div><CopyText text={`${base}/mcp?key=${key}`} /></div>
+          <div><div className="label">Claude app (claude.ai or desktop): Settings &gt; Connectors &gt; Add custom connector, and paste this URL</div><CopyText text={`${base}/mcp?key=${key}`} /></div>
+          <p className="text-xs text-slate-500">A key sees exactly what you see, including your private numbers. Then ask Claude things like "who is waiting for a reply from me?" or "tell Aisha I will call her at 3".</p>
+          <div><div className="label">Other clients that only accept a URL</div><CopyText text={`${base}/mcp?key=${key}`} /></div>
           <div><div className="label">JSON config (Cursor, Claude Desktop and others)</div><CopyText text={JSON.stringify({ mcpServers: { switchboard: { type: 'http', url: `${base}/mcp`, headers: { Authorization: `Bearer ${key}` } } } }, null, 2)} /></div>
         </section>
 
