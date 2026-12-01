@@ -26,7 +26,9 @@ export default function QuickStart({ invite, defaultName = '', onDone }: { invit
 
   const go = async () => {
     setBusy(true); setError('')
-    try { setStarted(await api('POST', invite ? '/start' : '/manager/start', { invite, name, phone })) } catch (e: any) { setError(e.message) }
+    // The server answers within about 40 seconds at worst; never leave the button spinning longer than that.
+    const slow = new Promise((_, reject) => setTimeout(() => reject(new Error('WhatsApp is taking too long to answer. Press the button again.')), 60_000))
+    try { setStarted((await Promise.race([api('POST', invite ? '/start' : '/manager/start', { invite, name, phone }), slow])) as any) } catch (e: any) { setError(e.message) }
     setBusy(false)
   }
 
@@ -49,13 +51,13 @@ export default function QuickStart({ invite, defaultName = '', onDone }: { invit
       </ol>
       {started.code
         ? <div className="my-4 rounded-xl border-2 border-dashed border-brand-600 bg-brand-50 py-4 text-center font-mono text-3xl font-bold tracking-[0.3em]" aria-label="Pairing code">{started.code}</div>
-        : <div className="my-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">WhatsApp did not give us a code. Scan the QR code below instead.</div>}
-      {number?.qr && (
+        : <div className="my-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">WhatsApp didn't give us a code this time. Instead, on your phone tap <b>Link a device</b> (skip "with phone number") and scan the QR code below with your camera.</div>}
+      {number?.qr ? (
         <details className="text-sm" open={!started.code}>
-          <summary className="cursor-pointer text-slate-600">Or scan a QR code from another screen</summary>
+          <summary className="cursor-pointer text-slate-600">{started.code ? 'Or scan a QR code instead' : 'QR code'}</summary>
           <img src={number.qr} alt="WhatsApp QR code" className="mx-auto mt-2 h-56 w-56" />
         </details>
-      )}
+      ) : !started.code && <p className="text-sm text-slate-500">Getting a QR code from WhatsApp…</p>}
       <p className="mt-3 flex items-center gap-2 text-sm text-slate-500"><span className="inline-block h-2 w-2 animate-pulse rounded-full bg-amber-500" />Waiting for your phone… this page updates by itself.</p>
       <button className="btn btn-ghost mt-2 !px-0 !text-xs" onClick={() => { setStarted(null); setNumber(null) }}>Wrong number? Start again</button>
     </div>

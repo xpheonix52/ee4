@@ -5,7 +5,7 @@ import { db, id, now, token, sha256, hashPassword, verifyPassword, getSetting, s
 import { bus, emit, type AppEvent } from './bus.js'
 import * as core from './core.js'
 import * as kb from './knowledge.js'
-import { SandboxTransport } from './wa.js'
+import { SandboxTransport, withTimeout } from './wa.js'
 import { agentReply, aiConfig, assistant, generate, aiConfigured, listModels, playground, runModel, PERSONALITIES } from './ai.js'
 import { runTraining } from './training.js'
 import { backupPath, createBackup, listBackups } from './backup.js'
@@ -136,8 +136,9 @@ async function startManager(userId: string, name: string, phone: string, sandbox
   let code: string | null = null
   if (!sandbox) {
     // WhatsApp only hands out a pairing code once the link handshake has begun (the same moment a QR appears).
-    for (let i = 0; i < 50 && core.getNumber(n.id)?.status !== 'qr'; i++) await sleepMs(500)
-    code = await core.getTransport(n.id)!.pairingCode(digits).catch(() => null)
+    // If WhatsApp is slow or refuses a code, answer anyway: the screen then shows a QR code to scan instead.
+    for (let i = 0; i < 40 && core.getNumber(n.id)?.status !== 'qr'; i++) await sleepMs(500)
+    if (core.getNumber(n.id)?.status === 'qr') code = await withTimeout(core.getTransport(n.id)!.pairingCode(digits), 15_000, 'Pairing code').catch((e) => { console.error('[start] no pairing code:', e?.message || e); return null })
     if (code) code = code.replace(/^(.{4})(.{4})$/, '$1-$2')
   } else welcomeIfNew(n.id).catch(() => {})
   return { number_id: n.id, code }
@@ -304,7 +305,7 @@ api.post('/numbers/:id/connect', manageNumber, async (req, res) => {
 })
 api.post('/numbers/:id/pairing-code', manageNumber, async (req, res) => {
   const t = need(core.getTransport(String(req.params.id)), 'Number is not started')
-  res.json({ code: await t.pairingCode(str(req.body.phone, 'Phone number')) })
+  res.json({ code: await withTimeout(t.pairingCode(str(req.body.phone, 'Phone number')), 15_000, 'Getting a code from WhatsApp').catch((e) => bad(`${e.message}. Scan the QR code instead.`)) })
 })
 api.post('/numbers/:id/logout', manageNumber, async (req, res) => {
   const n = need(core.getNumber(String(req.params.id)))

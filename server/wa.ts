@@ -27,6 +27,12 @@ export interface Transport {
   pairingCode(phone: string): Promise<string>
 }
 
+/** Give up on a step that WhatsApp never answers, instead of waiting forever. */
+export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let t: NodeJS.Timeout
+  return Promise.race([p, new Promise<T>((_, reject) => { t = setTimeout(() => reject(new Error(`${what} took too long`)), ms) })]).finally(() => clearTimeout(t))
+}
+
 /** WhatsApp timestamps arrive as a number or a protobuf Long. */
 const seconds = (t: any) => (t && typeof t === 'object' ? (typeof t.toNumber === 'function' ? t.toNumber() : Number(t.low) || 0) : Number(t) || 0)
 
@@ -94,12 +100,17 @@ export class BaileysTransport implements Transport {
     const proxy = process.env.HTTPS_PROXY || process.env.https_proxy
     if (proxy) agent = new (await import('https-proxy-agent')).HttpsProxyAgent(proxy)
     let version: any
-    try { version = (await b.fetchLatestBaileysVersion()).version } catch { /* use bundled default */ }
+    // Use the version WhatsApp Web itself is on right now; fall back to the library's list, then its built-in default.
+    try { version = (await b.fetchLatestWaWebVersion({ signal: AbortSignal.timeout(5000) })).version } catch {
+      try { version = (await b.fetchLatestBaileysVersion({ signal: AbortSignal.timeout(5000) })).version } catch { /* offline: bundled default */ }
+    }
     if (this.stopped || gen !== this.generation) return
 
     const sock = (this.sock = b.makeWASocket({
       auth: { creds: state.creds, keys: b.makeCacheableSignalKeyStore(state.keys, logger as any) },
-      logger: logger as any, browser: b.Browsers.macOS('Desktop'), markOnlineOnConnect: false,
+      // WhatsApp now ends new links that claim to be the Desktop app (status 428) before any QR or code appears;
+      // a browser identity links normally. Tested: macOS/Ubuntu/Windows + Chrome all get a QR and a pairing code.
+      logger: logger as any, browser: b.Browsers.macOS('Chrome'), markOnlineOnConnect: false,
       syncFullHistory: false, emitOwnEvents: false, agent, ...(version ? { version } : {}),
     }))
     this.h.onStatus('connecting')

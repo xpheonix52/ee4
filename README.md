@@ -133,7 +133,7 @@ npm run qa   # typecheck, backend suite, then a browser bot that drives the real
   number, mock LLM providers (OpenAI-style and Anthropic), a mock CRM, a webhook receiver and an MCP client.
 - `tests/e2e.test.ts`: 13 browser scenarios (Playwright) from first-run setup to a teammate signing in,
   including a phone-sized viewport and a zero-console-errors check.
-- `npx tsx tests/wa-probe.ts`: checks that this machine can reach WhatsApp and obtain a pairing QR.
+- `npx tsx tests/pairing-probe.ts`: checks, against real WhatsApp, that this machine gets a QR and a pairing code.
 
 ## Layout
 
