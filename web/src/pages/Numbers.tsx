@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { FlaskConical, Lock, Plus, QrCode, Smartphone, Sparkles, Trash2, Users } from 'lucide-react'
 import { api, useLive } from '../api'
-import { Empty, Field, Modal, Page, StatusDot, Toggle, useAction } from '../ui'
+import { CopyText, Empty, Field, Modal, Page, StatusDot, Toggle, useAction } from '../ui'
 import { useApp } from '../App'
 
 const STATUS: Record<string, string> = { connected: 'Connected', connecting: 'Connecting…', qr: 'Waiting for you to scan', disconnected: 'Disconnected' }
@@ -10,6 +10,8 @@ export default function Numbers() {
   const { numbers, refresh, me, users } = useApp()
   const [sharing, setSharing] = useState<any>(null)
   const [managing, setManaging] = useState<string | null>(null)
+  const [invite, setInvite] = useState<string | null>(null)
+  useEffect(() => { if (me.role === 'admin') api('GET', '/signup-link').then((r) => setInvite(r.token)).catch(() => {}) }, [me.role])
   const can = (n: any) => (n.private ? n.owner_ids.includes(me.id) : me.role === 'admin')
   const run = useAction()
   const [adding, setAdding] = useState(false)
@@ -59,6 +61,18 @@ export default function Numbers() {
         <Modal title="WhatsApp Manager" onClose={() => setManaging(null)} wide>
           <Manager number={numbers.find((n) => n.id === managing)} onSaved={refresh} />
         </Modal>
+      )}
+      {isAdmin && (
+        <div className="card mt-6 p-5" data-testid="invite-card">
+          <div className="font-medium">Invite someone to get their own WhatsApp Manager</div>
+          <p className="mt-1 text-sm text-slate-500">Send them a link. They enter their name and number, type a code into WhatsApp, and they are set. Their chats are private to them, and they see nothing of your team's.</p>
+          {invite ? (
+            <div className="mt-3 space-y-2">
+              <CopyText text={`${location.origin}/start?invite=${invite}`} label="Copy invite link" />
+              <button className="btn btn-danger !px-0" onClick={() => confirm('Turn this link off? People who already joined keep working.') && run(() => api('DELETE', '/signup-link'), 'Invite link turned off').then(() => setInvite(''))}>Turn this link off</button>
+            </div>
+          ) : <button className="btn btn-outline mt-3" onClick={() => run(() => api('POST', '/signup-link', {})).then((r) => r && setInvite(r.token))}>Create invite link</button>}
+        </div>
       )}
       {adding && <AddNumber onClose={() => setAdding(false)} onCreated={async (n) => { setAdding(false); await refresh(); if (n.kind === 'whatsapp') setLinking(n.id) }} />}
       {sharing && (

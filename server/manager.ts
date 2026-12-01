@@ -7,7 +7,7 @@ import { aiConfigured, runModel, type Tool } from './ai.js'
  * "Message yourself" chat; it reads that number's conversations, says who needs a reply, drafts in the
  * owner's style and sends on their word. It only ever touches the number it belongs to.
  */
-export type ManagerCfg = { enabled: boolean; confirm: boolean; digestTimes: string[]; style: string; memory: string; ownerName: string; lastDigest?: string }
+export type ManagerCfg = { enabled: boolean; confirm: boolean; digestTimes: string[]; style: string; memory: string; ownerName: string; lastDigest?: string; welcomed?: boolean }
 const DEFAULTS: ManagerCfg = { enabled: false, confirm: true, digestTimes: ['08:30'], style: '', memory: '', ownerName: '' }
 export const BOT = '🤖 '
 
@@ -138,6 +138,7 @@ export async function handleOwnerMessage(numberId: string, chatId: string, instr
     if (instruction) turns.push({ role: 'user', text: instruction })
     const { text } = await runModel(system(number, cfg), turns, tools(numberId, cfg))
     await managerSay(numberId, text || 'Done.')
+    if (!cfg.style) learnStyle(numberId).catch(() => { /* not enough of their messages yet: try again next time */ })
   } catch (e: any) {
     await managerSay(numberId, `I hit a problem: ${e?.message || e}`).catch(() => {})
   } finally {
@@ -145,6 +146,15 @@ export async function handleOwnerMessage(numberId: string, chatId: string, instr
     const next = again.get(numberId)
     if (next) { again.delete(numberId); handleOwnerMessage(numberId, next).catch(() => {}) }
   }
+}
+
+/** First connection: say hello in the owner's own chat so they know where to talk and what to say. */
+export async function welcomeIfNew(numberId: string) {
+  const n = getNumber(numberId)
+  const cfg = managerOf(n)
+  if (!cfg.enabled || cfg.welcomed || n?.status !== 'connected') return
+  saveManager(numberId, { welcomed: true })
+  await managerSay(numberId, `Hi${cfg.ownerName ? ` ${cfg.ownerName.split(' ')[0]}` : ''}! I'm your WhatsApp Manager. This chat with yourself is where we talk.\n\nTry sending me:\n• who needs a reply?\n• tell <name> I'll call later\n• remember that <something about you>\n\nI always show you a message before I send it.`)
 }
 
 /** Scheduled briefs, and follow-up reminders delivered where the owner will actually see them. */

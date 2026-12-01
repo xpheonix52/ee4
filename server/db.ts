@@ -121,6 +121,7 @@ export type Settings = {
   businessHours: { enabled: boolean; days: number[]; start: string; end: string }
   sending: { minDelayMs: number; maxDelayMs: number; broadcastMinDelayMs: number; broadcastMaxDelayMs: number; broadcastDailyLimit: number }
   flagging: { mode: 'smart' | 'ai' | 'off'; rules: string }
+  signup: { token: string }
   ai: {
     provider: 'anthropic' | 'openai'; apiKey: string; baseUrl: string; model: string
     agentName: string; instructions: string; replyInGroups: boolean; handoffMessage: string
@@ -135,6 +136,7 @@ const DEFAULTS: Settings = {
   businessHours: { enabled: false, days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00' },
   sending: { minDelayMs: 1500, maxDelayMs: 4000, broadcastMinDelayMs: 8000, broadcastMaxDelayMs: 20000, broadcastDailyLimit: 200 },
   flagging: { mode: 'smart', rules: '' },
+  signup: { token: '' },
   ai: {
     provider: 'anthropic', apiKey: '', baseUrl: '', model: 'claude-opus-5-5', agentName: 'Assistant',
     instructions: 'You are a friendly, concise support assistant replying on WhatsApp. Answer using the knowledge hub. If you are not sure or the customer asks for a person, hand off to a human.',

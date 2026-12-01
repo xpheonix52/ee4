@@ -15,6 +15,7 @@ import Developers from './pages/Developers'
 import Settings from './pages/Settings'
 import Assistant from './pages/Assistant'
 import Analytics from './pages/Analytics'
+import { StartPage } from './QuickStart'
 
 type AppState = { me: any; workspace: any; users: any[]; numbers: any[]; labels: any[]; refresh: () => Promise<void> }
 const Ctx = createContext<AppState>(null as any)
@@ -68,6 +69,7 @@ export default function App() {
     if (['message.received', 'chat.updated', 'chat.created', 'number.status'].includes(event)) refresh().catch(() => {})
   })
 
+  if (location.pathname === '/start' && phase !== 'ready') return <StartPage />
   if (phase === 'loading') return <div className="flex h-full items-center justify-center text-slate-400">Loading…</div>
   if (phase === 'setup' || phase === 'login') return <AuthScreen mode={phase} onDone={boot} />
 
@@ -84,7 +86,7 @@ export default function App() {
             </div>
           </div>
           <div className="flex-1 space-y-0.5 px-2">
-            {NAV.map(({ to, label, icon: Icon }) => (
+            {NAV.filter((n) => state.me?.role !== 'personal' || ['/', '/inbox', '/numbers'].includes(n.to)).map(({ to, label, icon: Icon }) => (
               <NavLink key={to} to={to} end={to === '/'} title={label}
                 className={({ isActive }) => `flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium ${isActive ? 'bg-brand-50 text-brand-800' : 'text-slate-600 hover:bg-slate-100'}`}>
                 <Icon size={18} className="shrink-0" />

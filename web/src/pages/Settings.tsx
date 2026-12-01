@@ -85,7 +85,7 @@ export default function Settings() {
             {users.map((u) => (
               <div key={u.id} className="flex items-center gap-3 py-2 text-sm">
                 <div className="min-w-0 flex-1"><span className="font-medium">{u.name}</span>{u.id === me.id && <span className="text-slate-400"> (you)</span>}<div className="truncate text-xs text-slate-500">{u.email}</div></div>
-                <select className="rounded border border-slate-200 px-1 py-1 text-xs" aria-label={`Role of ${u.name}`} disabled={!admin} value={u.role} onChange={(e) => run(() => api('PATCH', `/users/${u.id}`, { role: e.target.value })).then(refresh)}><option value="admin">Admin</option><option value="agent">Agent</option></select>
+                <select className="rounded border border-slate-200 px-1 py-1 text-xs" aria-label={`Role of ${u.name}`} disabled={!admin} value={u.role} onChange={(e) => run(() => api('PATCH', `/users/${u.id}`, { role: e.target.value })).then(refresh)}><option value="admin">Admin</option><option value="agent">Agent</option><option value="personal">Personal (own WhatsApp only)</option></select>
                 {admin && u.id !== me.id && <button className="btn btn-danger !p-1.5" aria-label={`Remove ${u.name}`} onClick={() => confirm(`Remove ${u.name}?`) && run(() => api('DELETE', `/users/${u.id}`)).then(refresh)}><Trash2 size={14} /></button>}
               </div>
             ))}

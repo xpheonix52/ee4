@@ -421,7 +421,7 @@ test('WhatsApp Manager: a personal assistant you text from your own notes-to-sel
 
   // "Who needs a reply?" from her own WhatsApp: the manager answers in the same chat.
   await sim({ self: true, text: 'who needs a reply?' })
-  const brief = await until(async () => (await msgs(self.id)).find((m: any) => m.sent_by === 'manager'), 'manager reply')
+  const brief = await until(async () => (await msgs(self.id)).find((m: any) => m.sent_by === 'manager' && /ANSWER/.test(m.text)), 'manager reply')
   assert.match(brief.text, /^🤖 ANSWER: /)
   const toolResult = llm.calls.at(-1).body.messages.find((m: any) => m.role === 'tool').content as string
   assert.match(toolResult, /"name":"Mum"[\s\S]*Are you coming for dinner on Sunday\?/); assert.match(toolResult, /Promo Bot/)
@@ -451,6 +451,48 @@ test('WhatsApp Manager: a personal assistant you text from your own notes-to-sel
   await sara.ok('PATCH', `/chats/${mum.id}`, { follow_up_at: new Date(Date.now() + 300).toISOString(), follow_up_note: 'call her' })
   await until(async () => (await msgs(self.id)).some((m: any) => m.text === '🤖 ⏰ Reminder about Mum: call her'), 'reminder in her chat')
   await sara.ok('PATCH', `/numbers/${mine.id}`, { manager: { enabled: false } })
+})
+
+test('quick start: an invite link, a name and a phone number are all a new person needs', async () => {
+  const anon = () => new App(app.port, app.dataDir)
+  assert.equal((await anon().req('POST', '/start', { invite: 'nope', name: 'X', phone: '15553000' })).status, 403, 'no invite, no entry')
+  assert.equal((await anon().req('POST', '/start', { invite: '', name: 'X', phone: '15553000' })).status, 403, 'sign-up is closed until an admin makes a link')
+  const { token: invite } = await app.ok('POST', '/signup-link', {})
+  assert.equal((await anon().ok('GET', `/start/${invite}`)).ai_ready, true)
+  assert.equal((await anon().req('POST', '/start', { invite, name: 'Lina', phone: '12' })).status, 400)
+
+  const lina = anon()
+  const started = await lina.ok('POST', '/start', { invite, name: 'Lina Tan', phone: '+1 555 3000', sandbox: true })
+  assert.ok(started.number_id)
+  // She is signed in, owns exactly one private number with the manager already on, and has been greeted in her own chat.
+  const mine = await lina.ok('GET', '/numbers') // only her own: an invited person sees nothing of the team
+  assert.equal(mine.length, 1); assert.equal(mine[0].private, true); assert.equal(mine[0].manager.enabled, true); assert.equal(mine[0].manager.ownerName, 'Lina Tan')
+  assert.equal((await lina.ok('GET', '/me')).user.role, 'personal')
+  assert.equal((await lina.ok('GET', '/chats?limit=500')).filter((c: any) => c.number_id !== mine[0].id).length, 0, 'no team chats')
+  assert.deepEqual((await lina.ok('GET', '/users')).map((u: any) => u.name), ['Lina Tan'])
+  for (const p of ['/automations', '/knowledge', '/tickets', '/settings', '/analytics', '/scheduled', '/faqs', '/ai/settings', '/export/chats.csv']) assert.equal((await lina.req('GET', p)).status, 403, p)
+  assert.equal((await lina.req('POST', '/assistant', { message: 'who is on the team?' })).status, 403)
+  assert.equal((await lina.req('GET', `/chats/${(await chatByPhone('15550001')).id}/messages`)).status, 404)
+  const self = await until(async () => (await lina.ok('GET', '/chats')).find((c: any) => c.internal), 'her notes-to-self chat')
+  await until(async () => (await lina.ok('GET', `/chats/${self.id}/messages`)).some((m: any) => /^🤖 Hi Lina! I'm your WhatsApp Manager/.test(m.text)), 'welcome message')
+  // And it just works: someone writes to her, she asks her manager.
+  await lina.ok('POST', `/numbers/${mine[0].id}/simulate`, { from: '15553001', name: 'Boss', text: 'Can you send the report today?' })
+  await lina.ok('POST', `/numbers/${mine[0].id}/simulate`, { self: true, text: 'who needs a reply?' })
+  await until(async () => (await lina.ok('GET', `/chats/${self.id}/messages`)).some((m: any) => /^🤖 ANSWER: .*Boss/.test(m.text)), 'manager answers her first question')
+  await sleep(300)
+  assert.equal((await lina.ok('GET', `/chats/${self.id}/messages`)).filter((m: any) => /I'm your WhatsApp Manager/.test(m.text)).length, 1, 'greeted once')
+
+  // Nobody else sees her number; her number cannot be re-claimed; a revoked link stops working.
+  assert.ok(!(await app.ok('GET', '/numbers')).some((n: any) => n.id === mine[0].id))
+  assert.equal((await anon().req('POST', '/start', { invite, name: 'Impostor', phone: '15553000', sandbox: true })).status, 409)
+  assert.equal((await lina.req('POST', '/manager/start', { phone: '15553000', sandbox: true })).status, 409)
+  await app.ok('DELETE', '/signup-link')
+  assert.equal((await anon().req('POST', '/start', { invite, name: 'Late', phone: '15553009', sandbox: true })).status, 403)
+  // A signed-in teammate uses the same one-step start.
+  const sara = anon()
+  await sara.ok('POST', '/auth/login', { email: 'sara@test.dev', password: 'password123' })
+  const again = await sara.ok('POST', '/manager/start', { phone: '15553010', sandbox: true })
+  assert.ok((await sara.ok('GET', '/numbers')).some((n: any) => n.id === again.number_id && n.manager.enabled))
 })
 
 test('AI agent (Claude via the Anthropic SDK)', async () => {

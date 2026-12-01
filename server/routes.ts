@@ -9,7 +9,7 @@ import { SandboxTransport } from './wa.js'
 import { agentReply, aiConfig, assistant, generate, aiConfigured, listModels, playground, runModel, PERSONALITIES } from './ai.js'
 import { runTraining } from './training.js'
 import { backupPath, createBackup, listBackups } from './backup.js'
-import { learnStyle, saveManager } from './manager.js'
+import { learnStyle, saveManager, welcomeIfNew } from './manager.js'
 import { buildContext, executeAutomation, getAutomation, listAutomations, saveAutomation, seedStarterAutomations, TRIGGERS } from './automations.js'
 import { forgetServer, listServerTools } from './mcpClient.js'
 
@@ -52,7 +52,10 @@ const admin = (req: Request, _res: Response, next: NextFunction) => {
 // ---------- private numbers ----------
 // A number can be limited to chosen people. For everyone else it does not exist: not in lists, search,
 // exports, live updates, API keys or the assistant. Every route below goes through these helpers.
-export const hiddenFor = (req: Request) => core.hiddenNumbers(req.actor!.userId)
+// A "personal" account (someone who joined by invite link) sees only the numbers that belong to them.
+export const hiddenFor = (req: Request) => (req.actor!.role === 'personal'
+  ? core.listNumbers().filter((n: any) => !n.owner_ids.includes(req.actor!.userId)).map((n: any) => n.id)
+  : core.hiddenNumbers(req.actor!.userId))
 const notIn = (ids: string[], col: string) => (ids.length ? `(${col} IS NULL OR ${col} NOT IN (${ids.map(() => '?').join(',')}))` : '1=1')
 function visibleChat(req: Request, chatId: unknown) {
   const c = chatId ? core.getChat(String(chatId)) : null
@@ -117,7 +120,67 @@ api.post('/hooks/:id/:token', async (req, res) => {
   res.json({ status: run.status, steps: run.steps })
 })
 
+// ---------- quick start: link a WhatsApp and get a personal manager, in one screen ----------
+const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** Create a private number for this person with the manager switched on, and get a code to link the phone. */
+async function startManager(userId: string, name: string, phone: string, sandbox: boolean) {
+  const digits = phone.replace(/\D/g, '')
+  if (digits.length < 8 || digits.length > 15) bad('Enter your WhatsApp number with the country code, for example 60123456789')
+  const mineNumbers = core.listNumbers().filter((n: any) => n.private && n.owner_ids.length === 1 && n.owner_ids[0] === userId)
+  const connected = mineNumbers.find((n: any) => n.status === 'connected' && n.manager.enabled)
+  if (connected) throw new HttpError(409, 'Your WhatsApp is already linked. Open WhatsApp and message yourself to talk to your manager.')
+  for (const old of mineNumbers.filter((n: any) => n.status !== 'connected' && n.manager.enabled)) await core.removeNumber(old.id) // a half-finished earlier attempt
+  const n = { id: id('num'), name: name.split(' ')[0] ? `${name.split(' ')[0]}'s WhatsApp` : 'My WhatsApp', kind: sandbox ? 'sandbox' : 'whatsapp' }
+  db.prepare('INSERT INTO numbers(id, name, kind, status, owner_ids, manager, created_at) VALUES(?,?,?,?,?,?,?)').run(n.id, n.name, n.kind, 'connecting', JSON.stringify([userId]), JSON.stringify({ enabled: true, confirm: true, digestTimes: ['08:30'], ownerName: name }), now())
+  await core.startNumber(n)
+  let code: string | null = null
+  if (!sandbox) {
+    // WhatsApp only hands out a pairing code once the link handshake has begun (the same moment a QR appears).
+    for (let i = 0; i < 50 && core.getNumber(n.id)?.status !== 'qr'; i++) await sleepMs(500)
+    code = await core.getTransport(n.id)!.pairingCode(digits).catch(() => null)
+    if (code) code = code.replace(/^(.{4})(.{4})$/, '$1-$2')
+  } else welcomeIfNew(n.id).catch(() => {})
+  return { number_id: n.id, code }
+}
+const sandboxSignup = () => process.env.SIGNUP_SANDBOX === '1'
+const inviteOk = (v: unknown) => { const t = getSetting('signup').token; return !!t && typeof v === 'string' && v === t }
+api.get('/start/:invite', (req, res) => { if (!inviteOk(req.params.invite)) throw new HttpError(403, 'This invite link is not valid any more. Ask for a new one.'); res.json({ workspace: getSetting('workspace').name, ai_ready: aiConfigured() }) })
+api.post('/start', async (req, res) => {
+  if (!inviteOk(req.body.invite)) throw new HttpError(403, 'This invite link is not valid any more. Ask for a new one.')
+  const name = str(req.body.name, 'Your name'), digits = str(req.body.phone, 'Your WhatsApp number').replace(/\D/g, '')
+  const email = `${digits}@whatsapp.local`
+  let u = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as any
+  // Someone who already finished setup cannot be taken over by re-entering their number.
+  if (u && core.listNumbers().some((n: any) => n.owner_ids.includes(u.id) && n.status === 'connected')) throw new HttpError(409, 'This number is already set up. Open WhatsApp and message yourself to talk to your manager.')
+  if (!u) {
+    const userId = id('usr')
+    db.prepare('INSERT INTO users(id, email, name, password_hash, role, created_at) VALUES(?,?,?,?,?,?)').run(userId, email, name, hashPassword(token(24)), 'personal', now())
+    u = { id: userId }
+  }
+  const r = await startManager(u.id, name, digits, sandboxSignup())
+  startSession(res, u.id)
+  res.json(r)
+})
+
 api.use(requireAuth)
+
+// Personal accounts get their own WhatsApp and nothing of the team's: no team list, labels, automations, knowledge, tickets or settings.
+api.use((req, res, next) => {
+  if (req.actor!.role !== 'personal') return next()
+  if (/^\/(me|events|numbers|chats|messages|media|manager|auth)(\/|$)/.test(req.path)) return next()
+  if (req.method === 'GET' && req.path === '/users') return res.json((db.prepare('SELECT * FROM users WHERE id = ?').all(req.actor!.id) as any[]).map(publicUser))
+  if (req.method === 'GET' && (req.path === '/labels' || req.path === '/quick-replies')) return res.json([])
+  throw new HttpError(403, 'This is a personal account. It can only use its own WhatsApp.')
+})
+
+/** The same quick start for someone who is already signed in. */
+api.post('/manager/start', async (req, res) => {
+  if (!req.actor!.userId) bad('Sign in as a person to link your own WhatsApp')
+  res.json(await startManager(req.actor!.userId!, req.actor!.name, str(req.body.phone, 'Your WhatsApp number'), sandboxSignup()))
+})
+api.get('/signup-link', admin, (req, res) => res.json({ token: getSetting('signup').token }))
+api.post('/signup-link', admin, (_req, res) => res.json(setSetting('signup', { token: token(18) })))
+api.delete('/signup-link', admin, (_req, res) => res.json(setSetting('signup', { token: '' })))
 
 // Audit trail: who changed what. Chat traffic and AI test calls are left out to keep it readable.
 api.use((req, res, next) => {
@@ -186,7 +249,7 @@ api.post('/users', admin, (req, res) => {
 })
 api.patch('/users/:id', admin, (req, res) => {
   const u = need(db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id) as any)
-  const role = req.body.role === 'admin' || req.body.role === 'agent' ? req.body.role : u.role
+  const role = ['admin', 'agent', 'personal'].includes(req.body.role) ? req.body.role : u.role
   if (u.role === 'admin' && role !== 'admin' && (db.prepare(`SELECT COUNT(*) n FROM users WHERE role = 'admin'`).get() as any).n <= 1) bad('There must be at least one admin')
   if (req.body.password && String(req.body.password).length < 8) bad('Password must be at least 8 characters')
   db.prepare('UPDATE users SET name = ?, role = ?, password_hash = ? WHERE id = ?')

@@ -9,7 +9,7 @@ import { aiConfigured, aiShouldFlag } from './ai.js'
 import { maybeAutoReply, snoozeAgent } from './ai.js'
 import { maybeScheduledTraining } from './training.js'
 import { maybeNightlyBackup } from './backup.js'
-import { handleOwnerMessage, isSelfChat, managerEnabled, managerSay, managerTick, BOT } from './manager.js'
+import { handleOwnerMessage, isSelfChat, managerEnabled, managerSay, managerTick, welcomeIfNew, BOT } from './manager.js'
 import { getNumber } from './core.js'
 
 // ---------- outgoing webhooks ----------
@@ -44,6 +44,7 @@ export function startBackground() {
       }
     }
     // Backlog delivered after downtime is stored and shown, but never auto-answered hours late.
+    if (evt.event === 'number.status' && evt.data?.status === 'connected') welcomeIfNew(evt.data.id).catch((e) => console.error('[manager] welcome failed', e))
     if (evt.meta?.stale) return
     // The owner texting their own "Message yourself" chat is talking to their WhatsApp Manager.
     if (evt.event === 'message.sent' && evt.meta?.sentBy === 'phone' && evt.data.message?.text && !evt.data.message.text.startsWith(BOT)) {

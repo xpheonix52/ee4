@@ -23,7 +23,7 @@ export class App {
   get url() { return `http://127.0.0.1:${this.port}` }
   async start() {
     this.proc = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], {
-      env: { ...process.env, PORT: String(this.port), DATA_DIR: this.dataDir, TICK_MS: '200' }, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PORT: String(this.port), DATA_DIR: this.dataDir, TICK_MS: '200', SIGNUP_SANDBOX: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
     })
     let log = ''
     this.proc.stdout!.on('data', (d) => (log += d))

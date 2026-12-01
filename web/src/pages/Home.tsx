@@ -3,13 +3,16 @@ import { CheckCircle2, Circle } from 'lucide-react'
 import { useData } from '../api'
 import { Page } from '../ui'
 import { useApp } from '../App'
+import QuickStart from '../QuickStart'
 
 export default function Home() {
-  const { me, numbers, users } = useApp()
-  const stats = useData('/analytics').data
-  const docs = useData<any[]>('/knowledge').data
-  const autos = useData<any[]>('/automations').data
-  const ai = useData('/ai/settings').data
+  const { me, numbers, users, refresh } = useApp()
+  const personal = me?.role === 'personal'
+  const stats = useData(personal ? null : '/analytics').data
+  const docs = useData<any[]>(personal ? null : '/knowledge').data
+  const autos = useData<any[]>(personal ? null : '/automations').data
+  const ai = useData(personal ? null : '/ai/settings').data
+  const myManager = numbers.find((n) => n.private && n.owner_ids.includes(me?.id) && n.manager.enabled)
 
   const steps = [
     { done: numbers.length > 0, to: '/numbers', title: 'Connect a WhatsApp number', hint: 'Scan a QR code, or add a sandbox number to try things without a phone.' },
@@ -23,7 +26,19 @@ export default function Home() {
   const fmt = (s: number | null) => (s == null ? '–' : s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${(s / 3600).toFixed(1)}h`)
 
   return (
-    <Page title={`Hi ${me?.name?.split(' ')[0] || 'there'}`} subtitle="Here is what is happening across your WhatsApp numbers.">
+    <Page title={`Hi ${me?.name?.split(' ')[0] || 'there'}`} subtitle={personal ? 'Your WhatsApp, with an assistant that helps you keep up.' : 'Here is what is happening across your WhatsApp numbers.'}>
+      <div className="card mb-6 p-5" data-testid="manager-card">
+        <div className="mb-1 font-medium">🤖 Your personal WhatsApp Manager</div>
+        {myManager?.status === 'connected' ? (
+          <p className="text-sm text-slate-600">Linked and running on <b>{myManager.name}</b>. Open WhatsApp, find the chat with yourself, and send <b>who needs a reply?</b> Change its settings under Numbers.</p>
+        ) : (
+          <div className="max-w-md">
+            <p className="mb-3 text-sm text-slate-600">Link your own WhatsApp in one step. It stays private to you. Then text your own "Message yourself" chat to ask who needs a reply and have it answer for you.</p>
+            <QuickStart onDone={refresh} />
+          </div>
+        )}
+      </div>
+      {personal ? null : <>
       {remaining > 0 && (
         <div className="card mb-6 p-5">
           <div className="mb-3 font-medium">Get set up · {steps.length - remaining} of {steps.length} done</div>
@@ -74,6 +89,7 @@ export default function Home() {
           )) : <div className="text-sm text-slate-500">No replies yet.</div>}
         </div>
       </div>
+      </>}
     </Page>
   )
 }

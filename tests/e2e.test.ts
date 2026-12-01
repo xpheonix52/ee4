@@ -10,7 +10,7 @@ import { App, openAiMock } from './harness.ts'
 const { chromium } = createRequire(import.meta.url)('playwright')
 const app = new App(4320)
 const shots = process.env.SHOTS_DIR
-let browser: any, page: any, llm: any
+let browser: any, page: any, llm: any, inviteUrl = ''
 const problems: string[] = []
 
 const shot = async (name: string) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: `${shots}/${name}.png` }) } }
@@ -61,6 +61,9 @@ test('connect a sandbox number', async () => {
   await page.getByRole('button', { name: /Only me/ }).click()
   await page.getByRole('button', { name: 'Create sandbox number' }).click()
   await see('Private · only you')
+  await page.getByRole('button', { name: 'Create invite link' }).click()
+  inviteUrl = (await page.getByTestId('invite-card').locator('code').innerText()).trim()
+  assert.match(inviteUrl, /\/start\?invite=[\w-]{10,}$/)
   await shot('02-numbers')
   const personal = (await app.ok('GET', '/numbers')).find((n: any) => n.name === 'My personal')
   await app.ok('POST', `/numbers/${personal.id}/simulate`, { from: '15558888', name: 'Private Friend', text: 'dinner tonight?' })
@@ -418,6 +421,29 @@ test('team: add a teammate who can work the inbox but not admin areas', async ()
   await page.getByTestId('messages').getByText('We are open Monday to Saturday, 8am to 8pm.').waitFor()
   await page.reload() // a hard refresh on a deep link keeps you signed in and in the same chat
   await page.getByTestId('chat-title').getByText('Priya').waitFor()
+})
+
+test('invite link: a newcomer gets their own manager from one screen and sees nothing of the team', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 420, height: 860 } }) // a phone, no existing session
+  const p = await ctx.newPage()
+  p.on('pageerror', (e: Error) => problems.push(`pageerror(start): ${e.message}`))
+  await p.goto(`${app.url}/start?invite=wrong`)
+  await p.getByText('This invite link is not valid any more').waitFor()
+  await p.goto(inviteUrl)
+  await p.getByLabel('Your name').fill('Rina Guest')
+  await p.getByLabel('Your WhatsApp number').fill('60 12-345 6789')
+  await p.getByRole('button', { name: 'Get my code' }).click()
+  await p.getByTestId('quickstart-done').getByText("You're connected").waitFor()
+  await p.screenshot({ path: shots ? `${shots}/18-start-done.png` : undefined })
+  // Back in the app she has three simple pages and only her own chat, already greeted by her manager.
+  await p.goto(app.url)
+  await p.getByText('Hi Rina').waitFor()
+  assert.deepEqual(await p.getByRole('navigation', { name: 'Main' }).getByRole('link').evaluateAll((els: HTMLElement[]) => els.map((e) => e.getAttribute('title'))), ['Home', 'Inbox', 'Numbers'])
+  await p.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Inbox' }).click()
+  await p.getByTestId('chat-list').getByText('Notes to self', { exact: true }).click()
+  await p.getByTestId('messages').getByText(/Hi Rina! I'm your WhatsApp Manager/).waitFor()
+  assert.equal(await p.getByText('Maya').count(), 0, 'no team chats for a personal account')
+  await ctx.close()
 })
 
 test('works on a phone-sized screen without sideways scrolling', async () => {

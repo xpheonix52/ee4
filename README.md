@@ -47,6 +47,10 @@ Without Docker: `npm ci && npm run build && npm start` (Node 22+). For developme
   number's chats, ranks who matters, drafts in the owner's learned writing style, asks before sending, keeps
   notes about the owner, posts a morning brief and delivers reminders there. Anyone can link their own
   private number and switch it on (Numbers > WhatsApp Manager).
+- **Quick start and invites**: one screen links a WhatsApp (enter your number, type the pairing code into
+  WhatsApp) and switches the manager on; it greets the owner in their own chat. Admins can create an invite
+  link (Numbers page). People who join by link get a *personal* account: only their own WhatsApp, nothing
+  of the team's.
 - **Private numbers**: a number can be limited to chosen people. For everyone else, admins included, it
   and its chats do not exist: inbox, search, tickets, exports, live updates, API keys, MCP and the
   assistant all follow the same rule. Team automations, outgoing webhooks and self-training skip private
@@ -125,9 +129,9 @@ after 8 automated messages in a row in one chat, to break bot-to-bot loops.
 npm run qa   # typecheck, backend suite, then a browser bot that drives the real UI
 ```
 
-- `tests/api.test.ts`: 19 scenarios against a real server process, with scripted customers on a sandbox
+- `tests/api.test.ts`: 20 scenarios against a real server process, with scripted customers on a sandbox
   number, mock LLM providers (OpenAI-style and Anthropic), a mock CRM, a webhook receiver and an MCP client.
-- `tests/e2e.test.ts`: 12 browser scenarios (Playwright) from first-run setup to a teammate signing in,
+- `tests/e2e.test.ts`: 13 browser scenarios (Playwright) from first-run setup to a teammate signing in,
   including a phone-sized viewport and a zero-console-errors check.
 - `npx tsx tests/wa-probe.ts`: checks that this machine can reach WhatsApp and obtain a pairing QR.
 

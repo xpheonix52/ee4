@@ -45,7 +45,7 @@ export class SandboxTransport implements Transport {
   }
   async sendText() { return this.ack() }
   async sendMedia() { return this.ack() }
-  async resolveJid(phone: string) { return `${phone.replace(/\D/g, '')}@s.whatsapp.net` }
+  async resolveJid(phone: string) { return phone === 'sandbox' ? 'sandbox@s.whatsapp.net' : `${phone.replace(/\D/g, '')}@s.whatsapp.net` }
   async pairingCode(): Promise<string> { throw new Error('Sandbox numbers do not need pairing') }
   react(targetWaId: string, emoji: string, fromMe: boolean) { this.h.onReaction({ targetWaId, emoji, fromMe }) }
   /** Inject a message as if a customer sent it. */
