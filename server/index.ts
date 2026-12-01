@@ -16,7 +16,9 @@ app.set('trust proxy', Number(process.env.TRUST_PROXY) || false)
 app.use(express.json({ limit: '5mb' }))
 app.use(cookieParser())
 
-const version = JSON.parse(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../package.json'), 'utf8')).version as string
+// package.json sits one level up from server/ (source) and two up from dist/server/ (built).
+const pkgFile = ['../package.json', '../../package.json'].map((p) => path.resolve(path.dirname(fileURLToPath(import.meta.url)), p)).find((p) => fs.existsSync(p))
+const version = pkgFile ? (JSON.parse(fs.readFileSync(pkgFile, 'utf8')).version as string) : 'unknown'
 // The version lets anyone check from outside that a server picked up the latest release.
 app.get('/healthz', (_req, res) => { res.json({ ok: true, version }) })
 app.use('/api/v1', api)
