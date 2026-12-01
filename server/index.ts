@@ -16,7 +16,9 @@ app.set('trust proxy', Number(process.env.TRUST_PROXY) || false)
 app.use(express.json({ limit: '5mb' }))
 app.use(cookieParser())
 
-app.get('/healthz', (_req, res) => { res.json({ ok: true }) })
+const version = JSON.parse(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../package.json'), 'utf8')).version as string
+// The version lets anyone check from outside that a server picked up the latest release.
+app.get('/healthz', (_req, res) => { res.json({ ok: true, version }) })
 app.use('/api/v1', api)
 
 app.post('/mcp', async (req, res) => {
