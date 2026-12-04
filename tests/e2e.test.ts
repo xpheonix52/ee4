@@ -224,6 +224,7 @@ test('knowledge hub and AI agent: configure, try it, then let it answer on Whats
   await page.getByRole('button', { name: 'Ask', exact: true }).click()
   await see(/ANSWER:/)
   await see('Did: search knowledge')
+  await see('Test your customer agent')
   await see('Used: Opening hours')
   const sys = llm.calls.at(-1).body.messages[0].content
   assert.match(sys, /Your name is Sunny/); assert.match(sys, /ultra-brief/); assert.match(sys, /Never promise delivery dates\./)
@@ -439,6 +440,9 @@ test('invite link: a newcomer gets their own manager from one screen and sees no
   await p.goto(app.url)
   await p.getByText('Hi Rina').waitFor()
   assert.deepEqual(await p.getByRole('navigation', { name: 'Main' }).getByRole('link').evaluateAll((els: HTMLElement[]) => els.map((e) => e.getAttribute('title'))), ['Home', 'Inbox', 'Numbers'])
+  // She can talk to her manager right on Home, without picking up her phone.
+  await p.getByTestId('manager-chat').getByRole('button', { name: 'who needs a reply?' }).click()
+  await p.getByTestId('manager-chat').getByText(/^🤖 ANSWER: /).waitFor()
   await p.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Inbox' }).click()
   await p.getByTestId('chat-list').getByText('Notes to self', { exact: true }).click()
   await p.getByTestId('messages').getByText(/Hi Rina! I'm your WhatsApp Manager/).waitFor()

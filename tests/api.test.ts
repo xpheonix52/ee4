@@ -407,6 +407,9 @@ test('WhatsApp Manager: a personal assistant you text from your own notes-to-sel
   for (const t of ['ok lah see you', 'on the way lah', 'can lah', 'thanks ya', 'later call you lah']) await sim({ from_phone_to: '15551003', text: t })
   const mum = await until(async () => (await chats()).find((c: any) => c.name === 'Mum'), 'Mum chat')
 
+  // Before it is switched on, asking from the app is refused with a clear reason.
+  assert.equal((await sara.req('POST', `/numbers/${mine.id}/manager/ask`, { text: 'hi' })).status, 400)
+
   // Manager off: texting yourself does nothing.
   await sim({ self: true, text: 'who needs a reply?' })
   const self = await until(async () => (await chats()).find((c: any) => c.name === 'Notes to self'), 'notes-to-self chat')
@@ -434,6 +437,13 @@ test('WhatsApp Manager: a personal assistant you text from your own notes-to-sel
   await until(async () => (await msgs(mum.id)).some((m: any) => m.direction === 'out' && m.text === 'Yes lah, see you Sunday!' && m.sent_by === 'manager'), 'reply sent to Mum')
   await until(async () => (await msgs(self.id)).some((m: any) => /Sent to Mum/.test(m.text)), 'confirmation back to her')
   assert.ok(!(await sara.ok('GET', `/chats?number_id=${mine.id}&needs_reply=true`)).some((c: any) => c.id === mum.id))
+
+  // Asking from the app gives the same answer, and the exchange shows up in her own WhatsApp chat too.
+  const viaApp = await sara.ok('POST', `/numbers/${mine.id}/manager/ask`, { text: 'brief please: who needs a reply?' })
+  assert.match(viaApp.text, /^ANSWER: /); assert.equal(viaApp.chat_id, self.id)
+  const tail = (await msgs(self.id)).slice(-2)
+  assert.equal(tail[0].text, 'brief please: who needs a reply?'); assert.match(tail[1].text, /^🤖 ANSWER/)
+  assert.equal((await app.req('POST', `/numbers/${mine.id}/manager/ask`, { text: 'hi' })).status, 404, "nobody else can talk to her manager")
 
   // Memory, and the guard that keeps the manager inside its own number.
   await sim({ self: true, text: 'remember that Mum prefers voice calls' })

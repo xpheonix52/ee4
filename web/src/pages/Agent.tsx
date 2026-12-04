@@ -41,7 +41,7 @@ export default function Agent() {
   const SaveBar = () => (admin ? <button className="btn btn-primary" onClick={save}>Save settings</button> : <p className="text-xs text-slate-500">Only admins can change these settings.</p>)
 
   return (
-    <Page title="AI Agent" subtitle="An assistant that answers customers from your knowledge, uses your tools, and hands off to your team. Shape who it is, when it speaks and what it can do.">
+    <Page title="AI Agent" subtitle="The bot that answers your customers on your business numbers, from your knowledge, and hands off to your team. (Your personal WhatsApp Manager is separate: it's on Home.)">
       {!saved.data?.has_key && <button onClick={() => setTab('model')} className="mb-4 block w-full cursor-pointer rounded-lg bg-amber-50 px-3 py-2 text-left text-sm text-amber-900">The agent needs a model before it can reply. <b>Add your API key under Model.</b></button>}
       <div className="mb-4 flex flex-wrap gap-1 border-b border-slate-200" role="tablist">
         {TABS.map(([k, label]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`-mb-px cursor-pointer border-b-2 px-3 py-2 text-sm font-medium ${tab === k ? 'border-brand-700 text-brand-800' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>{label}</button>)}
@@ -189,7 +189,7 @@ function Playground({ ready }: { ready: boolean }) {
   return (
     <div className="card sticky top-4 flex h-[34rem] flex-col">
       <div className="flex items-start justify-between border-b border-slate-200 px-4 py-3">
-        <div><div className="flex items-center gap-2 font-medium"><Bot size={16} />Try it</div><div className="text-xs text-slate-500">Chat as a customer would. Uses your saved persona and knowledge. Nothing is sent to WhatsApp.</div></div>
+        <div><div className="flex items-center gap-2 font-medium"><Bot size={16} />Test your customer agent</div><div className="text-xs text-slate-500">Pretend to be a customer. This agent answers from your knowledge hub and cannot see your chats. For help with your own WhatsApp, use the <a href="/" className="text-brand-700 underline">WhatsApp Manager on Home</a>.</div></div>
         {chat.length > 0 && <button className="btn btn-ghost !text-xs" onClick={() => setChat([])}>Reset</button>}
       </div>
       <div className="flex-1 space-y-2 overflow-y-auto p-4">

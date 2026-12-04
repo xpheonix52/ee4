@@ -28,7 +28,7 @@ export function isSelfChat(number: any, chat: any) {
   const me = [number.phone, number.lid].filter(Boolean)
   return me.includes(selfUser(chat.jid)) || (!!chat.phone && chat.phone === number.phone)
 }
-async function selfChat(numberId: string) {
+export async function selfChat(numberId: string) {
   const number = getNumber(numberId)
   const existing = (db.prepare(`SELECT * FROM chats WHERE number_id = ? AND type = 'dm'`).all(numberId) as any[]).find((c) => isSelfChat(number, c))
   const chat = existing || (number?.phone ? await chatForPhone(numberId, number.phone, 'Notes to self') : null)

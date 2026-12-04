@@ -9,7 +9,7 @@ import { SandboxTransport, withTimeout } from './wa.js'
 import { agentReply, aiConfig, assistant, generate, aiConfigured, listModels, playground, runModel, PERSONALITIES } from './ai.js'
 import { runTraining } from './training.js'
 import { backupPath, createBackup, listBackups } from './backup.js'
-import { learnStyle, saveManager, welcomeIfNew } from './manager.js'
+import { BOT, handleOwnerMessage, learnStyle, managerOf, saveManager, selfChat, welcomeIfNew } from './manager.js'
 import { buildContext, executeAutomation, getAutomation, listAutomations, saveAutomation, seedStarterAutomations, TRIGGERS } from './automations.js'
 import { forgetServer, listServerTools } from './mcpClient.js'
 
@@ -320,6 +320,23 @@ api.post('/numbers/:id/simulate-reaction', (req, res) => {
   res.json({ ok: true })
 })
 api.post('/numbers/:id/manager/learn-style', manageNumber, async (req, res) => { const m = await learnStyle(String(req.params.id)).catch((e) => bad(e.message)); res.json(m) })
+/**
+ * Talk to the manager from the app. The message goes into the owner's "Message yourself" chat (so the
+ * conversation is the same on the phone), the manager answers there, and the answer is returned.
+ */
+api.post('/numbers/:id/manager/ask', manageNumber, async (req, res) => {
+  const numberId = String(req.params.id), text = str(req.body.text, 'Message')
+  const n = core.getNumber(numberId)
+  if (!managerOf(n).enabled) bad('Switch the WhatsApp Manager on first')
+  if (n.status !== 'connected') bad('Your WhatsApp is not connected right now')
+  if (!aiConfigured()) bad('The AI model is not set up yet. An admin can add it under AI Agent > Model.')
+  const chat = need(await selfChat(numberId).catch(() => null), 'Could not open your notes-to-self chat')
+  const asked = core.sendMessage({ chatId: chat.id, text, sentBy: req.actor!.type === 'user' ? `user:${req.actor!.id}` : 'api', senderName: req.actor!.name })
+  await asked.done
+  await handleOwnerMessage(numberId, chat.id)
+  const reply = db.prepare(`SELECT text FROM messages WHERE chat_id = ? AND sent_by = 'manager' AND created_at >= ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(chat.id, asked.message.created_at) as any
+  res.json({ chat_id: chat.id, text: reply ? String(reply.text).replace(BOT, '') : 'Still thinking. The answer will appear in your notes-to-self chat.' })
+})
 api.delete('/numbers/:id', manageNumber, async (req, res) => { await core.removeNumber(String(req.params.id)); res.json({ ok: true }) })
 api.post('/numbers/:id/simulate', (req, res) => {
   const t = core.getTransport(String(req.params.id))

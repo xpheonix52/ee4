@@ -1,6 +1,9 @@
 import { Link } from 'react-router-dom'
 import { CheckCircle2, Circle } from 'lucide-react'
-import { useData } from '../api'
+import { api, useData, useLive } from '../api'
+import { useEffect, useRef, useState } from 'react'
+import { Send } from 'lucide-react'
+import { useAction } from '../ui'
 import { Page } from '../ui'
 import { useApp } from '../App'
 import QuickStart from '../QuickStart'
@@ -30,7 +33,10 @@ export default function Home() {
       <div className="card mb-6 p-5" data-testid="manager-card">
         <div className="mb-1 font-medium">🤖 Your personal WhatsApp Manager</div>
         {myManager?.status === 'connected' ? (
-          <p className="text-sm text-slate-600">Linked and running on <b>{myManager.name}</b>. Open WhatsApp, find the chat with yourself, and send <b>who needs a reply?</b> Change its settings under Numbers.</p>
+          <>
+            <p className="text-sm text-slate-600">Linked and running on <b>{myManager.name}</b>. Talk to it here, or in WhatsApp in the chat with yourself. It's the same conversation in both places.</p>
+            <ManagerChat numberId={myManager.id} />
+          </>
         ) : (
           <div className="max-w-md">
             <p className="mb-3 text-sm text-slate-600">Link your own WhatsApp in one step. It stays private to you. Then text your own "Message yourself" chat to ask who needs a reply and have it answer for you.</p>
@@ -91,5 +97,59 @@ export default function Home() {
       </div>
       </>}
     </Page>
+  )
+}
+
+/** A window onto the owner's notes-to-self chat, where the manager lives. */
+function ManagerChat({ numberId }: { numberId: string }) {
+  const run = useAction()
+  const [chatId, setChatId] = useState<string | null>(null)
+  const [msgs, setMsgs] = useState<any[]>([])
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  const load = async (id = chatId) => {
+    if (!id) {
+      const chats: any[] = await api('GET', `/chats?number_id=${numberId}&limit=200`).catch(() => [])
+      id = chats.find((c) => c.internal && c.name === 'Notes to self')?.id || null
+      if (id) setChatId(id)
+    }
+    if (id) setMsgs(((await api('GET', `/chats/${id}/messages?limit=30`).catch(() => [])) as any[]).filter((m) => m.direction === 'out' && m.text))
+  }
+  useEffect(() => { load() }, [numberId])
+  useLive((_e, d) => { if (chatId && (d.chat?.id === chatId || d.message?.chat_id === chatId)) load() })
+  useEffect(() => { box.current?.scrollTo({ top: box.current.scrollHeight }) }, [msgs.length])
+  const ask = async (q: string) => {
+    if (!q.trim() || busy) return
+    setText(''); setBusy(true)
+    setMsgs((m) => [...m, { id: `tmp${Date.now()}`, text: q, sent_by: 'me' }])
+    const r = await run(() => api('POST', `/numbers/${numberId}/manager/ask`, { text: q }))
+    setBusy(false)
+    if (r) await load(r.chat_id)
+  }
+  return (
+    <div className="mt-3 overflow-hidden rounded-xl border border-slate-200" data-testid="manager-chat">
+      <div ref={box} className="max-h-80 space-y-2 overflow-y-auto bg-[#f4f1ea] p-3">
+        {msgs.length === 0 && <p className="text-sm text-slate-500">Ask it something, for example "who needs a reply?"</p>}
+        {msgs.map((m) => {
+          const bot = m.sent_by === 'manager'
+          return (
+            <div key={m.id} className={`flex ${bot ? 'justify-start' : 'justify-end'}`}>
+              <div className={`max-w-[85%] rounded-xl px-3 py-1.5 text-sm whitespace-pre-wrap shadow-sm ${bot ? 'bg-white' : 'bg-[#d9fdd3]'}`}>{m.text}</div>
+            </div>
+          )
+        })}
+        {busy && <div className="text-sm text-slate-500">🤖 Reading your chats…</div>}
+      </div>
+      {(
+        <div className="flex flex-wrap gap-1.5 border-t border-slate-200 bg-white p-2">
+          {['who needs a reply?', 'what did I miss today?', 'anything I promised and haven\'t done?'].map((q) => <button key={q} className="chip cursor-pointer bg-slate-100 !py-1 text-slate-700 hover:bg-brand-100" onClick={() => ask(q)}>{q}</button>)}
+        </div>
+      )}
+      <form className="flex gap-2 border-t border-slate-200 bg-white p-2" onSubmit={(e) => { e.preventDefault(); ask(text) }}>
+        <input className="input" placeholder='Ask your manager, e.g. "tell Aisha I will call at 3"' aria-label="Ask your manager" value={text} onChange={(e) => setText(e.target.value)} />
+        <button className="btn btn-primary !p-2" disabled={busy || !text.trim()} aria-label="Send to your manager"><Send size={16} /></button>
+      </form>
+    </div>
   )
 }
