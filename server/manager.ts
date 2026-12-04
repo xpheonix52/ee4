@@ -3,6 +3,7 @@ import { chatForPhone, getChat, getNumber, listChats, listMessages, sendMessage,
 import { aiConfigured, runModel, type Tool } from './ai.js'
 import { toWhatsApp, VOICE } from './manager-voice.js'
 import { readPage, webSearch } from './listen.js'
+import { addTask, buildProfile, dueTasks, getTask, listTasks, profileSummary, RELATIONSHIPS, setTaskStatus, taskChecked } from './brain.js'
 
 /**
  * WhatsApp Manager: a personal assistant for one linked number. The owner talks to it in WhatsApp's own
@@ -14,10 +15,11 @@ export type ManagerCfg = {
   model: string; tone: string
   proactive: boolean; quietStart: string; quietEnd: string; nudgeAfterMinutes: number; nudgeEveryMinutes: number; chaseAfterMinutes: number
   nudged?: Record<string, number>; lastNudgeAt?: number; chasedId?: string; chaseReplyId?: string
+  firstSeenAt?: number; profiledAt?: number; profileAfterMinutes: number
 }
 const DEFAULTS: ManagerCfg = {
   enabled: false, confirm: true, digestTimes: ['08:30'], style: '', memory: '', ownerName: '', model: '', tone: '',
-  proactive: true, quietStart: '22:00', quietEnd: '08:00', nudgeAfterMinutes: 30, nudgeEveryMinutes: 90, chaseAfterMinutes: 120,
+  proactive: true, quietStart: '22:00', quietEnd: '08:00', nudgeAfterMinutes: 30, nudgeEveryMinutes: 90, chaseAfterMinutes: 120, profileAfterMinutes: 3,
 }
 export const BOT = '🤖 '
 
@@ -68,6 +70,7 @@ export async function learnStyle(numberId: string) {
 
 function tools(numberId: string, cfg: ManagerCfg): Tool[] {
   const mine = (chatId: string) => { const c = getChat(chatId); if (!c || c.number_id !== numberId) throw new Error('No such chat on this number'); return c }
+  const who = (c: any) => ({ relationship: c.props?.relationship || 'unknown', importance: c.props?.importance, how_i_write_to_them: c.props?.how_i_write })
   const recent = (chatId: string, limit: number) => listMessages(chatId, { limit }).filter((m: any) => m.direction !== 'note').map((m: any) => `${m.direction === 'in' ? m.sender_name || 'Them' : 'Me'} (${new Date(m.created_at).toISOString().slice(5, 16).replace('T', ' ')}): ${m.transcript ? `[voice note] ${m.transcript}` : m.text || `[${m.type}]`}`)
   return [
     {
@@ -76,7 +79,7 @@ function tools(numberId: string, cfg: ManagerCfg): Tool[] {
       run: async (i) => {
         const chats = listChats({ number_id: numberId, needs_reply: true, type: i.include_groups ? undefined : 'dm', limit: 30 })
         if (!chats.length) return 'Nobody is waiting for a reply.'
-        return JSON.stringify(chats.map((c: any) => ({ chat_id: c.id, name: c.name, group: c.type === 'group', waiting_minutes: Math.round((now() - (c.last_message_at || now())) / 60_000), unread: c.unread, flagged_as_important: c.flagged > 0, labels: c.labels.map((l: any) => l.name), recent: recent(c.id, 6) })).sort((a, b) => b.waiting_minutes - a.waiting_minutes))
+        return JSON.stringify(chats.map((c: any) => ({ chat_id: c.id, name: c.name, ...who(c), group: c.type === 'group', waiting_minutes: Math.round((now() - (c.last_message_at || now())) / 60_000), unread: c.unread, flagged_as_important: c.flagged > 0, labels: c.labels.map((l: any) => l.name), recent: recent(c.id, 6) })).sort((a, b) => b.waiting_minutes - a.waiting_minutes))
       },
     },
     {
@@ -108,13 +111,13 @@ function tools(numberId: string, cfg: ManagerCfg): Tool[] {
       schema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
       run: async (i) => {
         const hits = listChats({ number_id: numberId, q: String(i.query || ''), limit: 8 }).filter((c: any) => !c.internal)
-        return hits.length ? JSON.stringify(hits.map((c: any) => ({ chat_id: c.id, name: c.name, phone: c.phone, group: c.type === 'group', last_message: c.last_message_preview }))) : 'No conversation matches that.'
+        return hits.length ? JSON.stringify(hits.map((c: any) => ({ chat_id: c.id, name: c.name, ...who(c), phone: c.phone, group: c.type === 'group', last_message: c.last_message_preview }))) : 'No conversation matches that.'
       },
     },
     {
       name: 'read_chat', description: 'Read the latest messages of one conversation.',
       schema: { type: 'object', properties: { chat_id: { type: 'string' }, limit: { type: 'number' } }, required: ['chat_id'] },
-      run: async (i) => recent(mine(String(i.chat_id)).id, Math.min(Number(i.limit) || 25, 80)).join('\n') || 'No messages yet.',
+      run: async (i) => { const c = mine(String(i.chat_id)); const w = who(c); return `${c.name}: ${w.relationship}${w.how_i_write_to_them ? `. How the owner writes to them: ${w.how_i_write_to_them}` : ''}\n\n${recent(c.id, Math.min(Number(i.limit) || 25, 80)).join('\n') || 'No messages yet.'}` },
     },
     {
       name: 'send_message', description: cfg.confirm
@@ -127,6 +130,36 @@ function tools(numberId: string, cfg: ManagerCfg): Tool[] {
         await sendMessage({ chatId: c.id, text: String(i.text), sentBy: 'manager', senderName: 'Manager' }).done
         return `Sent to ${c.name}.`
       },
+    },
+    {
+      name: 'set_relationship', description: 'Record who someone is to the owner when the owner tells you (e.g. "Nervin is staff", "Aisha is my sister"), and optionally how the owner writes to them.',
+      schema: { type: 'object', properties: { chat_id: { type: 'string' }, relationship: { type: 'string', enum: [...RELATIONSHIPS] }, how_i_write: { type: 'string' } }, required: ['chat_id', 'relationship'] },
+      run: async (i) => { const c = mine(String(i.chat_id)); updateChat(c.id, { props: { ...c.props, relationship: String(i.relationship), relationship_by_owner: 'yes', ...(i.how_i_write ? { how_i_write: String(i.how_i_write).slice(0, 200) } : {}) } }); return `Noted: ${c.name} is ${i.relationship}.` },
+    },
+    {
+      name: 'assign_task', description: 'Track something the owner has asked a person to do, so you follow up until it is done. Send the request to them first (send_message, after the owner approved it), then call this. You will be woken up to check for an update and, if they have gone quiet, to chase them.',
+      schema: { type: 'object', properties: { chat_id: { type: 'string' }, task: { type: 'string', description: 'What they need to do, in a few words' }, due: { type: 'string', description: 'ISO date-time, if there is a deadline' }, check_every_hours: { type: 'number', description: 'How often to check in; default 24' } }, required: ['chat_id', 'task'] },
+      run: async (i) => {
+        const c = mine(String(i.chat_id))
+        const due = i.due ? Number(new Date(String(i.due))) : NaN
+        const t = addTask(numberId, c.id, String(i.task), { dueAt: Number.isFinite(due) ? due : null, everyHours: Number(i.check_every_hours) || undefined })
+        return `Tracking task ${t.id} for ${c.name}. First check: ${new Date(t.next_check_at).toISOString().slice(0, 16)} UTC.`
+      },
+    },
+    {
+      name: 'list_tasks', description: 'Open tasks you are following up for the owner: who, what, due date, how many times you have chased.',
+      schema: { type: 'object', properties: {} },
+      run: async () => { const ts = listTasks(numberId); return ts.length ? JSON.stringify(ts.map((t: any) => ({ task_id: t.id, who: t.chat_name, task: t.title, due: t.due_at ? new Date(t.due_at).toISOString().slice(0, 16) : null, chased: t.followups }))) : 'No open tasks.' },
+    },
+    {
+      name: 'update_task', description: 'Mark a task done (the person delivered) or cancelled (the owner no longer needs it).',
+      schema: { type: 'object', properties: { task_id: { type: 'string' }, status: { type: 'string', enum: ['done', 'cancelled'] } }, required: ['task_id', 'status'] },
+      run: async (i) => { const t = getTask(String(i.task_id)); if (!t || t.number_id !== numberId) throw new Error('No such task'); setTaskStatus(t.id, i.status === 'done' ? 'done' : 'cancelled'); return `Task marked ${i.status}.` },
+    },
+    {
+      name: 'get_to_know_me', description: 'Re-read the owner\'s recent chats to learn who everyone is and how the owner writes to each of them. Use when the owner asks you to learn or refresh this.',
+      schema: { type: 'object', properties: {} },
+      run: async () => { const r = await buildProfile(numberId, cfg.model); saveManager(numberId, { profiledAt: now() }); return profileSummary(r) },
     },
     {
       name: 'remember', description: 'Save a lasting fact or preference about the owner (who people are, how they like to reply, things to always or never do).',
@@ -145,6 +178,7 @@ function system(number: any, cfg: ManagerCfg) {
   return `You are the personal WhatsApp manager for ${cfg.ownerName || number.name}. They are messaging you from their own WhatsApp, in their "Message yourself" chat. You can read their conversations on this number and send messages as them.
 
 What you do:
+- Write every draft the way the OWNER writes to THAT person (see relationship and how_i_write_to_them for each chat): staff hear their boss, family hear family, clients hear a professional. The recipient must not be able to tell anyone else wrote it.
 - Tell them who needs a reply and what matters. Rank by importance: family and close contacts, anything urgent or time-sensitive, direct questions and requests first; promotions, automated messages and chit-chat last. Say plainly what can be ignored.
 - For each person worth answering, give a one-line summary and a suggested reply written the way the owner writes.
 - Send replies when told to. ${cfg.confirm ? 'Before sending anything you drafted yourself, show the exact text and ask for a yes. If they dictate the exact words and say send, send it.' : 'Send without asking for confirmation.'}
@@ -237,12 +271,53 @@ async function proactive(n: any, cfg: ManagerCfg) {
   await handleOwnerMessage(n.id, chat.id, `[Automatic check-in, not typed by the owner] These people have been waiting for a reply. Give the owner a short heads-up in your usual voice: who, what they want, and what you'd do. Read a chat first if you need context. Offer to draft replies. Do not list anyone else.\n${list}`)
 }
 
+/**
+ * Tasks the owner handed to someone: when one is due for a check, look for an update in that chat. If the person
+ * has gone quiet, chase them in the owner's voice (the owner approved follow-ups by setting up the task), then
+ * tell the owner. After the last allowed chase, stop and hand it back to the owner.
+ */
+async function taskCheck(n: any, cfg: ManagerCfg) {
+  if (inQuietHours(cfg) || busy.has(n.id)) return
+  const t = dueTasks(n.id)[0]
+  if (!t) return
+  const chat = await selfChat(n.id).catch(() => null)
+  if (!chat) return
+  if (t.followups >= t.max_followups) {
+    setTaskStatus(t.id, 'open')
+    db.prepare(`UPDATE manager_tasks SET next_check_at = ? WHERE id = ?`).run(now() + 365 * 86_400_000, t.id)
+    await managerSay(n.id, `I've chased *${t.chat_name}* ${t.followups} times about "${t.title}" with no update. Over to you: want me to try once more, or will you call them?`)
+    return
+  }
+  const since = db.prepare(`SELECT direction, text, transcript FROM messages WHERE chat_id = ? AND created_at >= ? AND direction != 'note' ORDER BY created_at`).all(t.chat_id, t.updated_at - 60_000) as any[]
+  const recentLines = since.map((m) => `${m.direction === 'in' ? t.chat_name : 'Owner'}: ${m.transcript || m.text}`).join('\n') || '(nothing since the last check)'
+  const before = (db.prepare(`SELECT COUNT(*) n FROM messages WHERE chat_id = ? AND direction = 'out'`).get(t.chat_id) as any).n
+  await handleOwnerMessage(n.id, chat.id, `[Automatic task check, not typed by the owner] Task ${t.id}: "${t.title}" was given to ${t.chat_name} (chat_id: ${t.chat_id}) on ${new Date(t.created_at).toISOString().slice(0, 10)}${t.due_at ? `, due ${new Date(t.due_at).toISOString().slice(0, 16)}` : ''}. You have chased ${t.followups} time(s) so far.
+Messages in that chat since the last check:
+${recentLines}
+
+Decide:
+- If they say it is done: call update_task (done) and tell the owner in one or two lines.
+- If they gave progress: tell the owner briefly. Do not chase.
+- If they have not answered: the owner already approved follow-ups for this task, so send ${t.chat_name} ONE short, polite nudge with send_message, written the way the owner writes to them, without saying an assistant wrote it. Then tell the owner you chased.`)
+  const after = (db.prepare(`SELECT COUNT(*) n FROM messages WHERE chat_id = ? AND direction = 'out'`).get(t.chat_id) as any).n
+  if (getTask(t.id)?.status === 'open') taskChecked(t.id, after > before)
+}
+
 /** Scheduled briefs, and follow-up reminders delivered where the owner will actually see them. */
 export async function managerTick() {
   const hhmm = localNow().toISOString().slice(11, 16), day = localNow().toISOString().slice(0, 10)
   for (const n of db.prepare(`SELECT * FROM numbers WHERE manager LIKE '%"enabled":true%' AND status = 'connected'`).all() as any[]) {
     const cfg = managerOf(n)
     await proactive(n, cfg).catch((e) => console.error('[manager] proactive check failed', e))
+    await taskCheck(n, cfg).catch((e) => console.error('[manager] task check failed', e))
+    // Get to know the owner a few minutes after linking, once WhatsApp has sent over the recent chats.
+    if (!cfg.firstSeenAt) saveManager(n.id, { firstSeenAt: now() })
+    else if (!cfg.profiledAt && now() - cfg.firstSeenAt >= cfg.profileAfterMinutes * 60_000 && aiConfigured() && !busy.has(n.id)) {
+      saveManager(n.id, { profiledAt: now() })
+      busy.add(n.id)
+      buildProfile(n.id, cfg.model).then((r) => { busy.delete(n.id); return managerSay(n.id, profileSummary(r)) })
+        .catch((e) => { busy.delete(n.id); console.error('[manager] profile failed', e); saveManager(n.id, { profiledAt: 0 }) })
+    }
     const fresh = managerOf(getNumber(n.id))
     if (!fresh.digestTimes.includes(hhmm) || fresh.lastDigest === `${day} ${hhmm}`) continue
     saveManager(n.id, { lastDigest: `${day} ${hhmm}` })

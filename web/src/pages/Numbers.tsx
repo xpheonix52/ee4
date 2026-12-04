@@ -214,6 +214,7 @@ function Manager({ number, onSaved }: { number: any; onSaved: () => void }) {
         <div className="flex flex-wrap gap-2">
           <button className="btn btn-primary" onClick={() => save()}>Save</button>
           <button className="btn btn-outline" disabled={busy} onClick={async () => { setBusy(true); const r = await run(() => api('POST', `/numbers/${number.id}/manager/learn-style`, {}), 'Learned your style'); setBusy(false); if (r) { set({ style: r.style }); onSaved() } }}>{busy ? 'Reading your messages…' : 'Learn my style from my messages'}</button>
+          <button className="btn btn-outline" disabled={busy} onClick={async () => { setBusy(true); const r = await run(() => api('POST', `/numbers/${number.id}/manager/profile`, {})); setBusy(false); if (r) alert(r.summary.replace(/\*/g, '').replace('---', '')) }}>{busy ? 'Reading your chats…' : 'Get to know who everyone is'}</button>
         </div>
       </div>
       <div className="space-y-3">
@@ -230,6 +231,8 @@ function Manager({ number, onSaved }: { number: any; onSaved: () => void }) {
             <div className="rounded-lg bg-white px-3 py-1.5">1 yes, 2 skip, 3 say I'm busy this week</div>
             <div className="rounded-lg bg-white px-3 py-1.5">remember that Mum prefers calls</div>
             <div className="rounded-lg bg-white px-3 py-1.5">remind me about the plumber tomorrow 9am</div>
+            <div className="rounded-lg bg-white px-3 py-1.5">ask Nervin to send the sales report by Friday and chase him</div>
+            <div className="rounded-lg bg-white px-3 py-1.5">Nervin is my staff · Aisha is my sister</div>
             <div className="rounded-lg bg-white px-3 py-1.5">🎤 or just send a voice note, even a long one with several things in it</div>
             <div className="rounded-lg bg-white px-3 py-1.5">find a good dentist near Bangsar and text me 3 options</div>
             <div className="rounded-lg bg-white px-3 py-1.5">text 60123456789: hi, it's Hatim, are you free Friday?</div>

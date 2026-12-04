@@ -97,6 +97,10 @@ export function openAiMock() {
     const call = (name: string, args: any) => ({ body: { choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name, arguments: JSON.stringify(args) } }] } }] } })
     const system = String(msgs[0]?.content || '')
     if (/Answer only YES or NO/.test(system)) return say(/thanks/i.test(String(last.content).split('Message:')[1] || '') ? 'NO' : 'YES')
+    if (/map a person's WhatsApp relationships/.test(system)) {
+      const people = [...String(last.content).matchAll(/chat_id: (\S+) \| name: (.+)/g)].map(([, chat_id, name]) => ({ chat_id, name }))
+      return say(JSON.stringify(people.map((p) => ({ chat_id: p.chat_id, relationship: /Mum/.test(p.name) ? 'family' : /Nervin/.test(p.name) ? 'staff' : 'friend', importance: /Promo/.test(p.name) ? 'low' : 'high', how_i_write: /Nervin/.test(p.name) ? 'Direct, calls him bro, short' : 'Warm, says lah' }))))
+    }
     if (/JSON array only/.test(system)) return say(/TEAM: Yes, we deliver on Saturdays/.test(last.content) ? 'Here you go: [{"question": "Do you deliver on weekends?", "answer": "Yes, we deliver on Saturdays."}]' : '[]')
     if (/writing style/.test(system)) return say('- Short lowercase messages\n- Ends with "lah"')
     if (/personal WhatsApp manager/.test(system) && last.role === 'user') {
@@ -104,6 +108,11 @@ export function openAiMock() {
       if (send) return call('send_message', { chat_id: send[1], text: send[2] })
       const mem = /^remember that (.+)$/i.exec(String(last.content))
       if (mem) return call('remember', { note: mem[1] })
+      const check = /^\[Automatic task check[\s\S]*?\(chat_id: (\S+)\)/.exec(String(last.content))
+      if (check) return call('send_message', { chat_id: check[1], text: 'Bro, any update on this?' })
+      const assign = /^assign (\S+) (.+)$/i.exec(String(last.content))
+      if (assign) return call('assign_task', { chat_id: assign[1], task: assign[2], check_every_hours: 0.0003 })
+      if (/^get to know me$/i.test(String(last.content))) return call('get_to_know_me', {})
       if (/who needs|brief/i.test(String(last.content))) return call('inbox_overview', {})
       if (/opening hours of Ikea/i.test(String(last.content))) return call('web_search', { query: 'Ikea Damansara opening hours' })
       const newPerson = /^text (\d+) (.+)$/i.exec(String(last.content))

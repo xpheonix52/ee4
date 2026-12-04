@@ -443,11 +443,12 @@ test('invite link: a newcomer gets their own manager from one screen and sees no
   await p.screenshot({ path: shots ? `${shots}/18-start-done.png` : undefined })
   // Back in the app she has three simple pages and only her own chat, already greeted by her manager.
   await p.goto(app.url)
-  await p.getByText('Hi Rina').waitFor()
+  await p.getByText('Hi Rina').waitFor().catch(async (e: any) => { await p.screenshot({ path: `${shots || '/tmp'}/rina-fail.png` }); console.log('DBG body', (await p.locator('body').innerText()).slice(0, 600)); throw e })
   assert.deepEqual(await p.getByRole('navigation', { name: 'Main' }).getByRole('link').evaluateAll((els: HTMLElement[]) => els.map((e) => e.getAttribute('title'))), ['Home', 'Inbox', 'Numbers'])
   // She can talk to her manager right on Home, without picking up her phone.
   await p.getByTestId('manager-chat').getByRole('button', { name: 'who needs a reply?' }).click()
   await p.getByTestId('manager-chat').getByText(/^🤖 ANSWER: /).waitFor()
+  await p.getByText('it will follow up until it').waitFor()
   await p.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Inbox' }).click()
   await p.getByTestId('chat-list').getByText('Notes to self', { exact: true }).click()
   await p.getByTestId('messages').getByText(/Hi Rina! I'm your WhatsApp Manager/).waitFor()

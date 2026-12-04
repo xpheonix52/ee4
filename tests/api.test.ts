@@ -507,6 +507,40 @@ test('WhatsApp Manager: a personal assistant you text from your own notes-to-sel
   assert.deepEqual((await msgs(fresh.id)).map((m: any) => [m.direction, m.text, m.sent_by]), [['out', 'hello there', 'manager']])
   assert.equal(fresh.name, 'New Friend')
 
+  // Get to know me: who everyone is to her, and how she writes to each of them.
+  for (const t of ['Bro, the slides for Monday ok?', 'Need the numbers by EOD']) await sim({ from_phone_to: '15551005', text: t })
+  await sim({ from: '15551005', name: 'Nervin', text: 'Boss, sales report almost ready' })
+  const nervin = await until(async () => (await chats()).find((c: any) => c.phone === '15551005'), 'Nervin chat')
+  await sim({ self: true, text: 'get to know me' })
+  await until(async () => (await msgs(self.id)).some((m: any) => m.sent_by === 'manager' && /learned how you talk to/.test(m.text)), 'profile summary')
+  const props = async (c: any) => (await sara.ok('GET', `/chats/${c.id}`)).props
+  assert.equal((await props(mum)).relationship, 'family'); assert.equal((await props(nervin)).relationship, 'staff')
+  assert.equal((await props(nervin)).how_i_write, 'Direct, calls him bro, short')
+  const mapped = llm.calls.findLast((c: any) => /map a person's WhatsApp relationships/.test(c.body.messages?.[0]?.content || '')).body.messages.at(-1).content as string
+  assert.match(mapped, /Me: Bro, the slides for Monday ok\?/); assert.match(mapped, /Assistant: Yes lah, see you Sunday!/, "the manager's own sends are not mistaken for her style")
+  // Her own correction always wins over the scan.
+  await sara.ok('PATCH', `/chats/${mum.id}`, { props: { ...(await props(mum)), relationship: 'close friend', relationship_by_owner: 'yes' } })
+  const again2 = await sara.ok('POST', `/numbers/${mine.id}/manager/profile`, {})
+  assert.ok(again2.people >= 2)
+  assert.equal((await props(mum)).relationship, 'close friend')
+  // Drafts get told who the person is and how she writes to them.
+  await sim({ self: true, text: 'who needs a reply?' })
+  await until(() => llm.calls.some((c: any) => c.body.messages?.some((m: any) => m.role === 'tool' && /"name":"Nervin","relationship":"staff"[^}]*"how_i_write_to_them":"Direct, calls him bro, short"/.test(m.content))), 'who-is-who in the brief')
+  assert.match(llm.calls.findLast((c: any) => /personal WhatsApp manager/.test(c.body.messages?.[0]?.content || '')).body.messages[0].content, /the way the OWNER writes to THAT person/)
+
+  // Tasks: she asks Nervin for something; the manager chases him in her voice, at most 3 times, then hands it back.
+  await sim({ self: true, text: `assign ${nervin.id} Send the sales report` })
+  const task = await until(async () => (await sara.ok('GET', `/numbers/${mine.id}/manager/tasks`))[0], 'task tracked')
+  assert.equal(task.title, 'Send the sales report'); assert.equal(task.chat_name, 'Nervin')
+  assert.equal((await app.req('GET', `/numbers/${mine.id}/manager/tasks`)).status, 404, 'nobody else sees her tasks')
+  await until(async () => /chased \*Nervin\* 3 times/.test((await msgs(self.id)).map((m: any) => m.text).join('\n')), 'handed back after 3 chases', 20000)
+  const nudges = (await msgs(nervin.id)).filter((m: any) => m.text === 'Bro, any update on this?')
+  assert.equal(nudges.length, 3); assert.ok(nudges.every((m: any) => m.sent_by === 'manager'))
+  await sleep(1200)
+  assert.equal((await msgs(nervin.id)).filter((m: any) => m.text === 'Bro, any update on this?').length, 3, 'no fourth chase')
+  assert.equal((await sara.ok('PATCH', `/numbers/${mine.id}/manager/tasks/${task.id}`, { status: 'done' })).status, 'done')
+  assert.equal((await sara.ok('GET', `/numbers/${mine.id}/manager/tasks`)).length, 0)
+
   // Scheduled brief and follow-up reminders arrive in her own chat.
   const before = (await msgs(self.id)).length
   const t = new Date(), t2 = new Date(Date.now() + 60_000)
@@ -545,6 +579,10 @@ test('quick start: an invite link, a name and a phone number are all a new perso
   await until(async () => (await lina.ok('GET', `/chats/${self.id}/messages`)).some((m: any) => /^🤖 ANSWER: .*Boss/.test(m.text)), 'manager answers her first question')
   await sleep(300)
   assert.equal((await lina.ok('GET', `/chats/${self.id}/messages`)).filter((m: any) => /I'm your WhatsApp Manager/.test(m.text)).length, 1, 'greeted once')
+
+  // A few minutes after linking, the manager gets to know her by itself (here: not enough chats yet, and it says so).
+  await lina.ok('PATCH', `/numbers/${mine[0].id}`, { manager: { profileAfterMinutes: 0.001 } })
+  await until(async () => (await lina.ok('GET', `/chats/${self.id}/messages`)).some((m: any) => /learn who's who/.test(m.text)), 'automatic get-to-know-me')
 
   // Nobody else sees her number; her number cannot be re-claimed; a revoked link stops working.
   assert.ok(!(await app.ok('GET', '/numbers')).some((n: any) => n.id === mine[0].id))

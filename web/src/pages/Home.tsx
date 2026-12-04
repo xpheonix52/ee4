@@ -36,6 +36,7 @@ export default function Home() {
           <>
             <p className="text-sm text-slate-600">Linked and running on <b>{myManager.name}</b>. Talk to it here, or in WhatsApp in the chat with yourself. It's the same conversation in both places.</p>
             <ManagerChat numberId={myManager.id} />
+            <Tasks numberId={myManager.id} />
           </>
         ) : (
           <div className="max-w-md">
@@ -150,6 +151,28 @@ function ManagerChat({ numberId }: { numberId: string }) {
         <input className="input" placeholder='Ask your manager, e.g. "tell Aisha I will call at 3"' aria-label="Ask your manager" value={text} onChange={(e) => setText(e.target.value)} />
         <button className="btn btn-primary !p-2" disabled={busy || !text.trim()} aria-label="Send to your manager"><Send size={16} /></button>
       </form>
+    </div>
+  )
+}
+
+/** Things the owner asked someone to do, which the manager is chasing. */
+function Tasks({ numberId }: { numberId: string }) {
+  const run = useAction()
+  const tasks = useData<any[]>(`/numbers/${numberId}/manager/tasks`)
+  useLive((e) => { if (e === 'message.created' || e === 'message.sent') tasks.reload() })
+  if (!tasks.data?.length) return <p className="mt-3 text-xs text-slate-500">Tip: say "ask Nervin to send the sales report by Friday and chase him", and it will follow up until it's done.</p>
+  return (
+    <div className="mt-4" data-testid="manager-tasks">
+      <div className="label">Following up for you</div>
+      <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+        {tasks.data.map((t) => (
+          <div key={t.id} className="flex items-center gap-3 px-3 py-2 text-sm">
+            <div className="min-w-0 flex-1"><span className="font-medium">{t.chat_name}</span>: {t.title}<div className="text-xs text-slate-500">{t.due_at ? `Due ${new Date(t.due_at).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} · ` : ''}{t.followups ? `chased ${t.followups}×` : 'not chased yet'}</div></div>
+            <button className="btn btn-outline !py-1 !text-xs" onClick={() => run(() => api('PATCH', `/numbers/${numberId}/manager/tasks/${t.id}`, { status: 'done' }), 'Marked done').then(tasks.reload)}>Done</button>
+            <button className="btn btn-ghost !py-1 !text-xs" onClick={() => run(() => api('PATCH', `/numbers/${numberId}/manager/tasks/${t.id}`, { status: 'cancelled' })).then(tasks.reload)}>Drop</button>
+          </div>
+        ))}
+      </div>
     </div>
   )
 }

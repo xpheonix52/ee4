@@ -11,6 +11,7 @@ import { runTraining } from './training.js'
 import { transcribeMessage } from './listen.js'
 import { backupPath, createBackup, listBackups } from './backup.js'
 import { BOT, handleOwnerMessage, learnStyle, managerOf, saveManager, selfChat, welcomeIfNew } from './manager.js'
+import { buildProfile, listTasks, profileSummary, setTaskStatus, getTask } from './brain.js'
 import { buildContext, executeAutomation, getAutomation, listAutomations, saveAutomation, seedStarterAutomations, TRIGGERS } from './automations.js'
 import { forgetServer, listServerTools } from './mcpClient.js'
 
@@ -293,7 +294,7 @@ api.post('/numbers', async (req, res) => {
 })
 api.patch('/numbers/:id', manageNumber, (req, res) => {
   if (req.actor!.role !== 'admin' && 'owner_ids' in req.body && !(Array.isArray(req.body.owner_ids) && req.body.owner_ids.length)) bad('Only admins can make a number visible to the whole team')
-  if (req.body.manager && typeof req.body.manager === 'object') { const { style: _s, lastDigest: _l, nudged: _n, lastNudgeAt: _a, chasedId: _c, chaseReplyId: _r, ...m } = req.body.manager; for (const k of ['nudgeAfterMinutes', 'nudgeEveryMinutes', 'chaseAfterMinutes'] as const) if (k in m) m[k] = Math.max(0, Number(m[k]) || 0); saveManager(String(req.params.id), { ...m, ...(typeof req.body.manager.style === 'string' ? { style: req.body.manager.style } : {}) }) }
+  if (req.body.manager && typeof req.body.manager === 'object') { const { style: _s, lastDigest: _l, nudged: _n, lastNudgeAt: _a, chasedId: _c, chaseReplyId: _r, firstSeenAt: _f, profiledAt: _p, ...m } = req.body.manager; for (const k of ['nudgeAfterMinutes', 'nudgeEveryMinutes', 'chaseAfterMinutes'] as const) if (k in m) m[k] = Math.max(0, Number(m[k]) || 0); saveManager(String(req.params.id), { ...m, ...(typeof req.body.manager.style === 'string' ? { style: req.body.manager.style } : {}) }) }
   const n = need(core.getNumber(String(req.params.id)))
   db.prepare('UPDATE numbers SET name = ?, ai_enabled = ?, owner_ids = ? WHERE id = ?').run(req.body.name || n.name, req.body.ai_enabled == null ? n.ai_enabled : req.body.ai_enabled ? 1 : 0, 'owner_ids' in req.body ? ownersInput(req, req.body.owner_ids) : n.owner_ids, n.id)
   emit('number.status', core.numberView(core.getNumber(n.id)))
@@ -337,6 +338,23 @@ api.post('/numbers/:id/manager/ask', manageNumber, async (req, res) => {
   await handleOwnerMessage(numberId, chat.id)
   const reply = db.prepare(`SELECT text FROM messages WHERE chat_id = ? AND sent_by = 'manager' AND created_at >= ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(chat.id, asked.message.created_at) as any
   res.json({ chat_id: chat.id, text: reply ? String(reply.text).replace(BOT, '') : 'Still thinking. The answer will appear in your notes-to-self chat.' })
+})
+api.get('/numbers/:id/manager/tasks', manageNumber, (req, res) => res.json(listTasks(String(req.params.id), req.query.status === 'done' ? 'done' : 'open')))
+api.patch('/numbers/:id/manager/tasks/:task', manageNumber, (req, res) => {
+  const t = getTask(String(req.params.task))
+  if (!t || t.number_id !== req.params.id) throw new HttpError(404, 'Task not found')
+  res.json(setTaskStatus(t.id, ['done', 'cancelled', 'open'].includes(req.body.status) ? req.body.status : 'done'))
+})
+/** Run "get to know me" now. The summary is also posted in the owner's notes-to-self chat. */
+api.post('/numbers/:id/manager/profile', manageNumber, async (req, res) => {
+  if (!aiConfigured()) bad('The AI model is not set up yet')
+  const numberId = String(req.params.id)
+  const results = await buildProfile(numberId, managerOf(core.getNumber(numberId)).model).catch((e) => bad(e.message))
+  saveManager(numberId, { profiledAt: now() })
+  const text = profileSummary(results)
+  const { managerSay } = await import('./manager.js')
+  await managerSay(numberId, text).catch(() => {})
+  res.json({ people: results.length, summary: text })
 })
 api.delete('/numbers/:id', manageNumber, async (req, res) => { await core.removeNumber(String(req.params.id)); res.json({ ok: true }) })
 api.post('/numbers/:id/simulate', (req, res) => {
