@@ -30,6 +30,17 @@ export async function startNumber(n: { id: string; kind: string }) {
     onStatus: (status: string, extra?: { qr?: string | null; phone?: string; lid?: string }) => {
       if (extra?.qr) qrCodes.set(n.id, extra.qr)
       if (extra?.qr === null || status === 'connected' || status === 'disconnected') qrCodes.delete(n.id)
+      if (status === 'connected' && extra?.phone) {
+        // A quick-start link only works for the number the person typed: someone else scanning the code gets unlinked at once.
+        const expect = (() => { try { return JSON.parse(getNumber(n.id)?.manager || '{}').expectPhone } catch { return undefined } })()
+        if (expect && expect !== extra.phone) {
+          console.error(`[core] ${n.id}: linked phone does not match the number entered; unlinking`)
+          db.prepare("UPDATE numbers SET status = 'disconnected' WHERE id = ?").run(n.id)
+          setTimeout(() => transports.get(n.id)?.logout().catch(() => {}), 0)
+          const row = getNumber(n.id); if (row) emit('number.status', numberView(row))
+          return
+        }
+      }
       db.prepare('UPDATE numbers SET status = ?, phone = COALESCE(?, phone), lid = COALESCE(?, lid) WHERE id = ?').run(status, extra?.phone ?? null, extra?.lid || null, n.id)
       const row = getNumber(n.id)
       if (row) emit('number.status', numberView(row))
@@ -55,6 +66,11 @@ export async function removeNumber(numberId: string) {
   await transports.get(numberId)?.logout().catch(() => {})
   transports.delete(numberId)
   qrCodes.delete(numberId)
+  // Tickets and scheduled sends would otherwise outlive the chats and leak into everyone's lists.
+  const chatIds = (db.prepare('SELECT id FROM chats WHERE number_id = ?').all(numberId) as any[]).map((c) => c.id)
+  for (const c of chatIds) db.prepare('DELETE FROM tickets WHERE chat_id = ?').run(c)
+  for (const s of db.prepare('SELECT id, chat_ids FROM scheduled').all() as any[]) if ((JSON.parse(s.chat_ids) as string[]).some((c) => chatIds.includes(c))) db.prepare('DELETE FROM scheduled WHERE id = ?').run(s.id)
+  db.prepare("DELETE FROM manager_tasks WHERE number_id = ?").run(numberId)
   db.prepare('DELETE FROM numbers WHERE id = ?').run(numberId)
 }
 export async function startAllNumbers() {
@@ -169,7 +185,8 @@ export function removeLabel(chatId: string, nameOrId: string) {
 export function assignChat(chatId: string, userId: string | null) {
   if (userId === 'round_robin') {
     // The teammate with the fewest open chats gets the next one.
-    const u = db.prepare(`SELECT u.id FROM users u LEFT JOIN chats c ON c.assignee_id = u.id AND c.status = 'open' GROUP BY u.id ORDER BY COUNT(c.id), u.created_at LIMIT 1`).get() as any
+    const owners: string[] = numberView(getNumber(getChat(chatId)?.number_id)).owner_ids || []
+    const u = db.prepare(`SELECT u.id FROM users u LEFT JOIN chats c ON c.assignee_id = u.id AND c.status = 'open' WHERE u.role != 'personal' ${owners.length ? `AND u.id IN (${owners.map(() => '?').join(',')})` : ''} GROUP BY u.id ORDER BY COUNT(c.id), u.created_at LIMIT 1`).get(...owners) as any
     userId = u?.id ?? null
   }
   return updateChat(chatId, { assignee_id: userId })

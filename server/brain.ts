@@ -42,7 +42,7 @@ ${blocks}` }], [], model)
       // Anything the owner set by hand wins over a guess.
       if (!props.relationship_by_owner) props.relationship = (RELATIONSHIPS as readonly string[]).includes(p.relationship) ? p.relationship : 'other'
       props.importance = ['high', 'normal', 'low'].includes(p.importance) ? p.importance : 'normal'
-      if (p.how_i_write && p.how_i_write !== 'unknown') props.how_i_write = String(p.how_i_write).slice(0, 200)
+      if (p.how_i_write && p.how_i_write !== 'unknown' && !props.how_i_write_by_owner) props.how_i_write = String(p.how_i_write).slice(0, 200)
       updateChat(c.id, { props })
       results.push({ name: c.name, relationship: props.relationship, importance: props.importance })
     }
@@ -68,7 +68,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS manager_tasks (
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
 export const taskView = (t: any) => t && ({ ...t, chat_name: getChat(t.chat_id)?.name || 'Unknown' })
 export function addTask(numberId: string, chatId: string, title: string, opts: { dueAt?: number | null; everyHours?: number } = {}) {
-  const every = Math.max(0.0001, Number(opts.everyHours) || 24) * 3_600_000
+  const floor = Number(process.env.TASK_MIN_HOURS || 1)
+  const every = Math.min(168, Math.max(floor, Number(opts.everyHours) || 24)) * 3_600_000
   const t = { id: id('tsk'), first: opts.dueAt && opts.dueAt > now() ? Math.min(opts.dueAt, now() + every) : now() + every }
   db.prepare('INSERT INTO manager_tasks(id, number_id, chat_id, title, due_at, every_ms, next_check_at, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)')
     .run(t.id, numberId, chatId, title.slice(0, 300), opts.dueAt || null, every, t.first, now(), now())

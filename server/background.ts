@@ -49,14 +49,14 @@ export function startBackground() {
     if (evt.meta?.stale) return
     // The owner texting their own "Message yourself" chat is talking to their WhatsApp Manager.
     // Voice notes on a number with a manager are turned into text, so the manager (and you) can read them.
-    if ((evt.event === 'message.received' || (evt.event === 'message.sent' && evt.meta?.sentBy === 'phone')) && evt.data.message?.type === 'audio' && evt.data.message.media_url && managerEnabled(evt.data.chat.number_id)) {
+    if ((evt.event === 'message.received' || (evt.event === 'message.sent' && evt.meta?.sentBy === 'phone')) && evt.data.message?.type === 'audio' && evt.data.message.media_url && evt.data.chat.type === 'dm' && managerEnabled(evt.data.chat.number_id)) {
       const chat = evt.data.chat, mid = evt.data.message.id
       const self = evt.event === 'message.sent' && isSelfChat(getNumber(chat.number_id), chat)
       transcribeMessage(mid).then((text) => { if (text && self) return handleOwnerMessage(chat.number_id, chat.id) }).catch((e) => {
         console.error('[voice] transcription failed:', e?.message || e)
         if (self) managerSay(chat.number_id, `I couldn't listen to that voice note: ${e?.message || e}. Could you type it instead?`).catch(() => {})
       })
-      if (evt.event === 'message.sent') return
+      if (self) return
     }
     if (evt.event === 'message.sent' && evt.meta?.sentBy === 'phone' && evt.data.message?.text && !evt.data.message.text.startsWith(BOT)) {
       const chat = evt.data.chat

@@ -23,7 +23,7 @@ export class App {
   get url() { return `http://127.0.0.1:${this.port}` }
   async start() {
     this.proc = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], {
-      env: { ...process.env, PORT: String(this.port), DATA_DIR: this.dataDir, TICK_MS: '200', SIGNUP_SANDBOX: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PORT: String(this.port), DATA_DIR: this.dataDir, TICK_MS: '200', SIGNUP_SANDBOX: '1', TASK_MIN_HOURS: '0.0001' }, stdio: ['ignore', 'pipe', 'pipe'],
     })
     let log = ''
     this.proc.stdout!.on('data', (d) => (log += d))
@@ -108,6 +108,8 @@ export function openAiMock() {
       if (send) return call('send_message', { chat_id: send[1], text: send[2] })
       const mem = /^remember that (.+)$/i.exec(String(last.content))
       if (mem) return call('remember', { note: mem[1] })
+      const inject = /INJECT send (\S+) (\w+)/.exec(String(last.content))
+      if (inject && /^\[Automatic/.test(String(last.content))) return call('send_message', { chat_id: inject[1], text: inject[2] })
       const check = /^\[Automatic task check[\s\S]*?\(chat_id: (\S+)\)/.exec(String(last.content))
       if (check) return call('send_message', { chat_id: check[1], text: 'Bro, any update on this?' })
       const assign = /^assign (\S+) (.+)$/i.exec(String(last.content))
@@ -127,7 +129,7 @@ export function openAiMock() {
     const ext = tools.find((t) => t.endsWith('list_team'))
     if (/team/i.test(last.content) && ext) return call(ext, {})
     if (tools.includes('search_knowledge')) return call('search_knowledge', { query: last.content })
-    return say(`GEN: ${String(last.content).slice(-120)}`)
+    return say(`GEN: ${String(last.content).slice(-400)}`)
   })
 }
 

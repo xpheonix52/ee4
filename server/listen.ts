@@ -38,6 +38,7 @@ export async function transcribeMessage(messageId: string): Promise<string | nul
   const m = getMessage(messageId)
   if (!m || m.type !== 'audio' || !m.media_path || !fs.existsSync(m.media_path)) return null
   if (m.transcript) return m.transcript
+  if (fs.statSync(m.media_path).size > 25 * 1024 * 1024) throw new Error('that voice note is too long for me to listen to')
   const text = await transcribe(fs.readFileSync(m.media_path), m.media_mime || 'audio/ogg')
   db.prepare('UPDATE messages SET transcript = ? WHERE id = ?').run(text, m.id)
   emit('message.updated', { message: messageView(getMessage(m.id)), chat: getChat(m.chat_id) })

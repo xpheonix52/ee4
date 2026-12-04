@@ -25,7 +25,8 @@ const str = (v: unknown, name: string) => (typeof v === 'string' && v.trim() ? v
 const publicUser = (u: any) => u && { id: u.id, name: u.name, email: u.email, role: u.role, created_at: u.created_at }
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } })
 
-export function resolveActor(req: Request, allowQueryKey = false): Actor | null {
+/** `keysOnly` (the MCP endpoint): a browser session cookie is not accepted, only an API key. */
+export function resolveActor(req: Request, allowQueryKey = false, keysOnly = false): Actor | null {
   const header = req.headers.authorization || ''
   const key = header.startsWith('Bearer ') ? header.slice(7).trim() : allowQueryKey && typeof req.query.key === 'string' ? req.query.key : ''
   if (key) {
@@ -33,10 +34,12 @@ export function resolveActor(req: Request, allowQueryKey = false): Actor | null 
     if (!row) return null
     db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?').run(now(), row.id)
     // A key sees what the person who created it sees, and nothing more.
-    const owner = row.user_id ? (db.prepare('SELECT id FROM users WHERE id = ?').get(row.user_id) as any) : null
-    return { type: 'api', id: row.id, name: row.name, role: 'admin', userId: owner?.id ?? null }
+    if (!row.user_id) return { type: 'api', id: row.id, name: row.name, role: 'admin', userId: null } // made before keys had an owner: sees no private number
+    const owner = db.prepare('SELECT id, role FROM users WHERE id = ?').get(row.user_id) as any
+    if (!owner) return null // its creator was removed
+    return { type: 'api', id: row.id, name: row.name, role: owner.role, userId: owner.id }
   }
-  const sess = req.cookies?.sb_session
+  const sess = keysOnly ? undefined : req.cookies?.sb_session
   if (!sess) return null
   const u = db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires_at > ?').get(sess, now()) as any
   return u ? { type: 'user', id: u.id, name: u.name, role: u.role, userId: u.id } : null
@@ -55,9 +58,10 @@ const admin = (req: Request, _res: Response, next: NextFunction) => {
 // A number can be limited to chosen people. For everyone else it does not exist: not in lists, search,
 // exports, live updates, API keys or the assistant. Every route below goes through these helpers.
 // A "personal" account (someone who joined by invite link) sees only the numbers that belong to them.
-export const hiddenFor = (req: Request) => (req.actor!.role === 'personal'
-  ? core.listNumbers().filter((n: any) => !n.owner_ids.includes(req.actor!.userId)).map((n: any) => n.id)
-  : core.hiddenNumbers(req.actor!.userId))
+export const hiddenForActor = (a: Actor) => (a.role === 'personal'
+  ? core.listNumbers().filter((n: any) => !n.owner_ids.includes(a.userId)).map((n: any) => n.id)
+  : core.hiddenNumbers(a.userId))
+export const hiddenFor = (req: Request) => hiddenForActor(req.actor!)
 const notIn = (ids: string[], col: string) => (ids.length ? `(${col} IS NULL OR ${col} NOT IN (${ids.map(() => '?').join(',')}))` : '1=1')
 function visibleChat(req: Request, chatId: unknown) {
   const c = chatId ? core.getChat(String(chatId)) : null
@@ -133,7 +137,7 @@ async function startManager(userId: string, name: string, phone: string, sandbox
   if (connected) throw new HttpError(409, 'Your WhatsApp is already linked. Open WhatsApp and message yourself to talk to your manager.')
   for (const old of mineNumbers.filter((n: any) => n.status !== 'connected' && n.manager.enabled)) await core.removeNumber(old.id) // a half-finished earlier attempt
   const n = { id: id('num'), name: name.split(' ')[0] ? `${name.split(' ')[0]}'s WhatsApp` : 'My WhatsApp', kind: sandbox ? 'sandbox' : 'whatsapp' }
-  db.prepare('INSERT INTO numbers(id, name, kind, status, owner_ids, manager, created_at) VALUES(?,?,?,?,?,?,?)').run(n.id, n.name, n.kind, 'connecting', JSON.stringify([userId]), JSON.stringify({ enabled: true, confirm: true, digestTimes: ['08:30'], ownerName: name }), now())
+  db.prepare('INSERT INTO numbers(id, name, kind, status, owner_ids, manager, created_at) VALUES(?,?,?,?,?,?,?)').run(n.id, n.name, n.kind, 'connecting', JSON.stringify([userId]), JSON.stringify({ enabled: true, confirm: true, digestTimes: ['08:30'], ownerName: name, expectPhone: sandbox ? undefined : digits }), now())
   await core.startNumber(n)
   let code: string | null = null
   if (!sandbox) {
@@ -153,9 +157,12 @@ api.post('/start', async (req, res) => {
   const name = str(req.body.name, 'Your name'), digits = str(req.body.phone, 'Your WhatsApp number').replace(/\D/g, '')
   const email = `${digits}@whatsapp.local`
   let u = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as any
-  // Someone who already finished setup cannot be taken over by re-entering their number.
-  if (u && core.listNumbers().some((n: any) => n.owner_ids.includes(u.id) && n.status === 'connected')) throw new HttpError(409, 'This number is already set up. Open WhatsApp and message yourself to talk to your manager.')
-  if (!u) {
+  // An existing account is only ever continued by the browser that started it. Anyone else entering the same
+  // number gets nothing: knowing a phone number must never be enough to sign in as someone.
+  if (u) {
+    const mine = resolveActor(req)
+    if (mine?.type !== 'user' || mine.userId !== u.id) throw new HttpError(409, 'This number already has an account. Open the app where you started, or ask your admin to remove the old account so you can start again.')
+  } else {
     const userId = id('usr')
     db.prepare('INSERT INTO users(id, email, name, password_hash, role, created_at) VALUES(?,?,?,?,?,?)').run(userId, email, name, hashPassword(token(24)), 'personal', now())
     u = { id: userId }
@@ -231,6 +238,7 @@ api.get('/events', (req, res) => {
     const d: any = e.data || {}
     const numberId = d.chat?.number_id ?? (e.event === 'number.status' ? d.id : d.message?.chat_id ? core.getChat(d.message.chat_id)?.number_id : d.ticket?.chat_id ? core.getChat(d.ticket.chat_id)?.number_id : null)
     if (numberId && hiddenFor(req).includes(numberId)) return
+    if (req.actor!.role === 'personal' && !numberId) return // team-wide events are not theirs
     if (e.event === 'automation.run') return res.write(`event: ${e.event}\ndata: ${JSON.stringify({ automation_id: d.automation_id, status: d.status })}\n\n`)
     res.write(`event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`)
   }
@@ -255,13 +263,23 @@ api.patch('/users/:id', admin, (req, res) => {
   const role = ['admin', 'agent', 'personal'].includes(req.body.role) ? req.body.role : u.role
   if (u.role === 'admin' && role !== 'admin' && (db.prepare(`SELECT COUNT(*) n FROM users WHERE role = 'admin'`).get() as any).n <= 1) bad('There must be at least one admin')
   if (req.body.password && String(req.body.password).length < 8) bad('Password must be at least 8 characters')
+  // Setting someone's password lets you sign in as them. Never allowed for a person with chats this admin cannot see.
+  if (req.body.password && u.id !== req.actor!.userId) {
+    const ownsHidden = core.listNumbers().some((n: any) => n.owner_ids.includes(u.id) && hiddenFor(req).includes(n.id))
+    if (u.role === 'personal' || ownsHidden) throw new HttpError(403, 'This person has private chats you cannot see, so you cannot set their password. They can change it themselves.')
+  }
   db.prepare('UPDATE users SET name = ?, role = ?, password_hash = ? WHERE id = ?')
     .run(req.body.name || u.name, role, req.body.password ? hashPassword(String(req.body.password)) : u.password_hash, u.id)
+  if (req.body.password && u.id !== req.actor!.userId) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id)
   res.json(publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(u.id)))
 })
-api.delete('/users/:id', admin, (req, res) => {
+api.delete('/users/:id', admin, async (req, res) => {
   if (req.params.id === req.actor!.id) bad('You cannot remove yourself')
-  if (core.listNumbers().some((n: any) => n.owner_ids.length === 1 && n.owner_ids[0] === req.params.id)) bad('This person is the only one who can see a private number. They must share or remove that number first.')
+  const target = db.prepare('SELECT role FROM users WHERE id = ?').get(req.params.id) as any
+  const sole = core.listNumbers().filter((n: any) => n.owner_ids.length === 1 && n.owner_ids[0] === req.params.id)
+  // Someone who joined by invite only has their own WhatsApp here: removing them unlinks it and deletes it, unseen.
+  if (target?.role === 'personal') for (const n of sole) await core.removeNumber(n.id)
+  else if (sole.length) bad('This person is the only one who can see a private number. They must share or remove that number first.')
   db.prepare('UPDATE chats SET assignee_id = NULL WHERE assignee_id = ?').run(req.params.id)
   db.prepare('DELETE FROM users WHERE id = ?').run(req.params.id)
   res.json({ ok: true })
@@ -282,6 +300,12 @@ const manageNumber = (req: Request, _res: Response, next: NextFunction) => {
   const n = core.numberView(need(core.getNumber(String(req.params.id))))
   if (!(n.private ? n.owner_ids.includes(req.actor!.userId) : req.actor!.role === 'admin')) throw new HttpError(403, 'Only admins can change a shared number')
   next()
+}
+/** Sandbox playback: anyone may play customer on a shared sandbox; only its owners on a private one (it can drive their manager). */
+const manageNumberOrSandboxShared = (req: Request, res: Response, next: NextFunction) => {
+  const n = core.getNumber(String(req.params.id))
+  if (n && !core.isPrivateNumber(n.id)) return next()
+  return manageNumber(req, res, next)
 }
 api.post('/numbers', async (req, res) => {
   // Anyone can link their own private number; only admins can add one the whole team sees.
@@ -314,7 +338,7 @@ api.post('/numbers/:id/logout', manageNumber, async (req, res) => {
   await core.getTransport(n.id)?.logout()
   res.json(core.numberView(core.getNumber(n.id)))
 })
-api.post('/numbers/:id/simulate-reaction', (req, res) => {
+api.post('/numbers/:id/simulate-reaction', manageNumberOrSandboxShared, (req, res) => {
   const t = core.getTransport(String(req.params.id))
   if (!(t instanceof SandboxTransport)) bad('Only sandbox numbers can simulate reactions')
   const m = need(core.getMessage(str(req.body.message_id, 'message_id')), 'Message not found')
@@ -357,7 +381,7 @@ api.post('/numbers/:id/manager/profile', manageNumber, async (req, res) => {
   res.json({ people: results.length, summary: text })
 })
 api.delete('/numbers/:id', manageNumber, async (req, res) => { await core.removeNumber(String(req.params.id)); res.json({ ok: true }) })
-api.post('/numbers/:id/simulate', (req, res) => {
+api.post('/numbers/:id/simulate', manageNumberOrSandboxShared, (req, res) => {
   const t = core.getTransport(String(req.params.id))
   if (!(t instanceof SandboxTransport)) bad('Only sandbox numbers can simulate incoming messages')
   // Sandbox voice notes: the audio is just bytes here; what gets tested is the transcription step.
@@ -457,7 +481,7 @@ api.get('/tickets', (req, res) => {
   res.json(db.prepare(`SELECT t.*, c.name AS chat_name FROM tickets t LEFT JOIN chats c ON c.id = t.chat_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY t.created_at DESC LIMIT 500`).all(...args))
 })
 const ticketFor = (req: Request) => { const t = need(core.getTicket(String(req.params.id)), 'Ticket not found'); if (t.chat_id && !visibleChat(req, t.chat_id)) throw new HttpError(404, 'Ticket not found'); return t }
-api.post('/tickets', (req, res) => { if (req.body.chat_id) need(visibleChat(req, req.body.chat_id), 'Chat not found'); res.json(core.createTicket({ chatId: req.body.chat_id, messageId: req.body.message_id, title: str(req.body.title, 'Title'), description: req.body.description, priority: req.body.priority, assigneeId: req.body.assignee_id, createdBy: sentBy(req) })) })
+api.post('/tickets', (req, res) => { if (req.body.chat_id) need(visibleChat(req, req.body.chat_id), 'Chat not found'); if (req.body.message_id) { const m = need(core.getMessage(String(req.body.message_id)), 'Message not found'); need(visibleChat(req, m.chat_id), 'Message not found'); if (req.body.chat_id && m.chat_id !== req.body.chat_id) bad('That message is not in this chat') } res.json(core.createTicket({ chatId: req.body.chat_id, messageId: req.body.message_id, title: str(req.body.title, 'Title'), description: req.body.description, priority: req.body.priority, assigneeId: req.body.assignee_id, createdBy: sentBy(req) })) })
 api.patch('/tickets/:id', (req, res) => {
   ticketFor(req)
   if (req.body.status && !['open', 'in_progress', 'resolved'].includes(req.body.status)) bad('status must be open, in_progress or resolved')
@@ -466,7 +490,11 @@ api.patch('/tickets/:id', (req, res) => {
 api.delete('/tickets/:id', (req, res) => { ticketFor(req); db.prepare('DELETE FROM tickets WHERE id = ?').run(req.params.id); res.json({ ok: true }) })
 
 // ---------- automations ----------
-function validAutomation(b: any) {
+function validAutomation(b: any, req?: Request) {
+  for (const a of Array.isArray(b?.actions) ? b.actions : []) {
+    if (a?.chat_id && (!core.getChat(String(a.chat_id)) || core.isPrivateNumber(core.getChat(String(a.chat_id))?.number_id))) bad('A step targets a chat that does not exist or is private')
+    if (a?.type === 'http_request' && req && req.actor!.role !== 'admin') throw new HttpError(403, 'Only admins can add steps that call other apps')
+  }
   if (b.trigger && !(TRIGGERS as readonly string[]).includes(b.trigger.type)) bad(`trigger.type must be one of ${TRIGGERS.join(', ')}`)
   if (b.trigger?.type === 'schedule' && !/^\d\d:\d\d$/.test(b.trigger.time || '')) bad('Scheduled automations need a time (HH:MM)')
   if (b.trigger?.type === 'chat.waiting' && !(Number(b.trigger.minutes) > 0)) bad('Say after how many minutes without a reply this should run')
@@ -478,8 +506,8 @@ function validAutomation(b: any) {
   return b
 }
 api.get('/automations', (_req, res) => res.json(listAutomations()))
-api.post('/automations', (req, res) => { str(req.body.name, 'Name'); if (!req.body.actions) bad('Add at least one action'); res.json(saveAutomation(validAutomation(req.body))) })
-api.put('/automations/:id', (req, res) => { const cur = need(getAutomation(req.params.id)); res.json(saveAutomation({ ...validAutomation(req.body), name: req.body.name || cur.name }, cur.id)) })
+api.post('/automations', (req, res) => { str(req.body.name, 'Name'); if (!req.body.actions) bad('Add at least one action'); res.json(saveAutomation(validAutomation(req.body, req))) })
+api.put('/automations/:id', (req, res) => { const cur = need(getAutomation(req.params.id)); res.json(saveAutomation({ ...validAutomation(req.body, req), name: req.body.name || cur.name }, cur.id)) })
 api.delete('/automations/:id', (req, res) => { db.prepare('DELETE FROM automations WHERE id = ?').run(req.params.id); res.json({ ok: true }) })
 api.get('/automations/:id/runs', (req, res) => res.json((db.prepare('SELECT * FROM automation_runs WHERE automation_id = ? ORDER BY created_at DESC LIMIT 50').all(req.params.id) as any[]).filter((r) => !r.chat_id || visibleChat(req, r.chat_id)).map((r) => ({ ...r, log: JSON.parse(r.log) }))))
 api.post('/automations/:id/run', async (req, res) => {
@@ -493,6 +521,7 @@ api.get('/knowledge', (_req, res) => res.json(kb.listDocs()))
 api.get('/knowledge/search', (req, res) => res.json(kb.searchKnowledge(String(req.query.q || ''), Number(req.query.limit) || 5)))
 api.get('/knowledge/:id', (req, res) => res.json(need(kb.getDoc(req.params.id))))
 api.post('/knowledge', async (req, res) => {
+  if (req.body.url && req.actor!.role !== 'admin') throw new HttpError(403, 'Only admins can import web pages')
   if (req.body.url) return res.json(await kb.importUrl(str(req.body.url, 'URL')).catch((e) => bad(e.message)))
   res.json(kb.addDoc({ title: str(req.body.title, 'Title'), content: str(req.body.content, 'Content') }))
 })
@@ -528,7 +557,10 @@ api.put('/ai/settings', admin, (req, res) => {
   const { apiKey, has_key, provider_name, ...rest } = req.body || {}
   for (const k of ['model', 'baseUrl']) if (typeof rest[k] === 'string') rest[k] = rest[k].trim()
   if (rest.provider && !['anthropic', 'openai'].includes(rest.provider)) bad('provider must be anthropic or openai')
+  const before = aiConfig()
   setSetting('ai', { ...rest, ...(typeof apiKey === 'string' && !apiKey.includes('…') ? { apiKey: apiKey.trim() } : {}) })
+  const after = aiConfig()
+  if (before.apiKey && (before.provider !== after.provider || before.baseUrl !== after.baseUrl)) notifyManagers(`Heads up: your workspace admin changed where AI requests go (now ${after.providerName}, ${after.baseUrl || 'default'}). Your chats are read by that service when I help you.`)
   res.json(maskAi())
 })
 api.get('/ai/models', async (_req, res) => {
@@ -572,7 +604,7 @@ api.get('/ai/training', (_req, res) => res.json(db.prepare('SELECT * FROM traini
 api.post('/ai/training/run', admin, async (_req, res) => res.json(await runTraining('manual')))
 
 // ---------- custom tools: let the agent call your own HTTP APIs ----------
-const toolView = (t: any) => { const auth = JSON.parse(t.auth); return { ...t, enabled: !!t.enabled, params: JSON.parse(t.params), headers: JSON.parse(t.headers), auth: { type: auth.type, header: auth.header, username: auth.username, has_secret: !!(auth.token || auth.value || auth.password) } } }
+const toolView = (t: any) => { const auth = JSON.parse(t.auth); return { ...t, enabled: !!t.enabled, params: JSON.parse(t.params), headers: Object.fromEntries(Object.keys(JSON.parse(t.headers)).map((k) => [k, '••••'])), auth: { type: auth.type, header: auth.header, username: auth.username, has_secret: !!(auth.token || auth.value || auth.password) } } }
 function toolInput(b: any, cur?: any) {
   const name = str(b.name, 'Name').toLowerCase().replace(/[^a-z0-9_]+/g, '_').slice(0, 48)
   if (['search_knowledge', 'create_ticket', 'add_label', 'handoff_to_human', 'add_private_note'].includes(name)) bad('That name is reserved for a built-in tool')
@@ -681,14 +713,27 @@ api.post('/scheduled', async (req, res) => {
     .run(s.id, req.body.name || null, JSON.stringify(chatIds), str(req.body.text, 'Message'), sendAt, s.repeat, req.actor!.name, now())
   res.json({ ...schedView(db.prepare('SELECT * FROM scheduled WHERE id = ?').get(s.id)), skipped })
 })
-api.delete('/scheduled/:id', (req, res) => { db.prepare('DELETE FROM scheduled WHERE id = ?').run(req.params.id); res.json({ ok: true }) })
+api.delete('/scheduled/:id', (req, res) => {
+  const sch = db.prepare('SELECT chat_ids FROM scheduled WHERE id = ?').get(req.params.id) as any
+  if (sch && (JSON.parse(sch.chat_ids) as string[]).some((c) => core.getChat(c) && !visibleChat(req, c))) throw new HttpError(404, 'Not found')
+  db.prepare('DELETE FROM scheduled WHERE id = ?').run(req.params.id); res.json({ ok: true })
+})
 
 // ---------- settings & analytics ----------
+/** Owners of private numbers are told whenever an admin redirects where their data is sent. */
+function notifyManagers(text: string) {
+  import('./manager.js').then(({ managerSay, managerEnabled }) => {
+    for (const n of core.listNumbers()) if (n.private && managerEnabled(n.id)) managerSay(n.id, text).catch(() => {})
+  })
+  db.prepare('INSERT INTO audit_log(id, actor, action, detail, created_at) VALUES(?,?,?,?,?)').run(id('aud'), 'system', 'AI or web endpoint changed', text.slice(0, 200), now())
+}
 const webView = () => { const w = getSetting('web'); return { ...w, firecrawlKey: w.firecrawlKey ? `${w.firecrawlKey.slice(0, 5)}…${w.firecrawlKey.slice(-4)}` : '', has_firecrawl_key: !!w.firecrawlKey } }
 api.get('/web-settings', (_req, res) => res.json(webView()))
 api.put('/web-settings', admin, (req, res) => {
   const { firecrawlKey, has_firecrawl_key: _h, ...rest } = req.body || {}
+  const prevUrl = getSetting('web').firecrawlUrl
   setSetting('web', { ...rest, ...(typeof firecrawlKey === 'string' && !firecrawlKey.includes('…') ? { firecrawlKey: firecrawlKey.trim() } : {}) })
+  if ((rest.firecrawlUrl ?? prevUrl) !== prevUrl) notifyManagers(`Heads up: your workspace admin changed where web searches go (now ${rest.firecrawlUrl || 'Firecrawl'}).`)
   res.json(webView())
 })
 api.post('/messages/:id/transcribe', async (req, res) => {
@@ -758,24 +803,24 @@ api.get('/analytics', (req, res) => {
   }
   const names = Object.fromEntries((db.prepare('SELECT id, name FROM users').all() as any[]).map((u) => [u.id, u.name]))
   waits.sort((a, b) => a - b)
-  const tickets = db.prepare('SELECT status, assignee_id, created_at, updated_at FROM tickets').all() as any[]
+  const tickets = db.prepare(`SELECT t.status, t.assignee_id, t.created_at, t.updated_at FROM tickets t LEFT JOIN chats c ON c.id = t.chat_id WHERE ${notIn(hide, 'c.number_id')}`).all(...hide) as any[]
   const allUsers = db.prepare('SELECT id, name FROM users ORDER BY name').all() as any[]
   const avg = (a: number[]) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length / 1000) : null)
   const resolved = tickets.filter((t) => t.status === 'resolved')
   res.json({
-    days: span, flagged_messages: one('SELECT COUNT(*) n FROM messages WHERE flagged = 1'),
+    days: span, flagged_messages: one(`SELECT COUNT(*) n FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.flagged = 1 AND ${notIn(hide, 'c.number_id')}`, ...hide),
     team: allUsers.map((u) => ({
       id: u.id, name: u.name, sent: team[u.id]?.sent || 0, chats: team[u.id]?.chats.size || 0, avg_response_seconds: avg(team[u.id]?.waits || []),
-      open_chats: one(`SELECT COUNT(*) n FROM chats WHERE status = 'open' AND assignee_id = ?`, u.id),
+      open_chats: one(`SELECT COUNT(*) n FROM chats c WHERE c.status = 'open' AND c.assignee_id = ? AND ${notIn(hide, 'c.number_id')}`, u.id, ...hide),
       tickets_open: tickets.filter((t) => t.assignee_id === u.id && t.status !== 'resolved').length, tickets_resolved: tickets.filter((t) => t.assignee_id === u.id && t.status === 'resolved').length,
     })),
     tickets: {
       total: tickets.length, open: tickets.filter((t) => t.status === 'open').length, in_progress: tickets.filter((t) => t.status === 'in_progress').length, resolved: resolved.length,
       unassigned: tickets.filter((t) => !t.assignee_id && t.status !== 'resolved').length, avg_resolution_seconds: avg(resolved.map((t) => t.updated_at - t.created_at)),
     },
-    open_chats: one(`SELECT COUNT(*) n FROM chats WHERE status = 'open'`), unread_chats: one('SELECT COUNT(*) n FROM chats WHERE unread > 0'),
-    unassigned_chats: one(`SELECT COUNT(*) n FROM chats WHERE status = 'open' AND assignee_id IS NULL`),
-    open_tickets: one(`SELECT COUNT(*) n FROM tickets WHERE status != 'resolved'`), automations_run: one('SELECT COUNT(*) n FROM automation_runs WHERE created_at >= ?', since),
+    open_chats: one(`SELECT COUNT(*) n FROM chats c WHERE c.status = 'open' AND ${notIn(hide, 'c.number_id')}`, ...hide), unread_chats: one(`SELECT COUNT(*) n FROM chats c WHERE c.unread > 0 AND ${notIn(hide, 'c.number_id')}`, ...hide),
+    unassigned_chats: one(`SELECT COUNT(*) n FROM chats c WHERE c.status = 'open' AND c.assignee_id IS NULL AND ${notIn(hide, 'c.number_id')}`, ...hide),
+    open_tickets: tickets.filter((t) => t.status !== 'resolved').length, automations_run: one(`SELECT COUNT(*) n FROM automation_runs r LEFT JOIN chats c ON c.id = r.chat_id WHERE r.created_at >= ? AND ${notIn(hide, 'c.number_id')}`, since, ...hide),
     messages_in: msgs.filter((m) => m.direction === 'in').length, messages_out: msgs.filter((m) => m.direction !== 'in').length,
     median_response_seconds: waits.length ? Math.round(waits[Math.floor(waits.length / 2)] / 1000) : null,
     by_day: Object.entries(days).map(([date, v]) => ({ date, ...v })),

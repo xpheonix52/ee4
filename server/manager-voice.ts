@@ -38,15 +38,21 @@ Send the reply to Aisha? And should I remind you about the school form tonight?`
 /**
  * Models often write Markdown. Turn it into WhatsApp's own formatting, and split on "---" into separate messages.
  */
-export function toWhatsApp(text: string): string[] {
-  const clean = text
+export function toWhatsAppInline(text: string): string {
+  return text
     .replace(/```[a-z]*\n?([\s\S]*?)```/g, '$1')
     .replace(/^#{1,6}\s+(.+)$/gm, '*$1*')
     .replace(/\*\*(.+?)\*\*/g, '*$1*')
-    .replace(/__(.+?)__/g, '*$1*')
+    .replace(/(?<![\w/:.-])__([^_\n]+?)__(?![\w/])/g, '*$1*')
     .replace(/^(\s*)[-*]\s+/gm, '$1• ')
     .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '$1 ($2)')
     .replace(/\*\*/g, '*')
     .replace(/\n{3,}/g, '\n\n')
-  return clean.split(/^\s*---+\s*$/m).map((s) => s.trim()).filter(Boolean).slice(0, 3)
+    .replace(/^\s*---+\s*$/gm, '')
+    .trim()
+}
+/** For the owner's own chat: also split on "---" into at most three messages (anything after the third joins it). */
+export function toWhatsApp(text: string): string[] {
+  const parts = text.split(/^\s*---+\s*$/m).map((s) => toWhatsAppInline(s)).filter(Boolean)
+  return parts.length > 3 ? [...parts.slice(0, 2), parts.slice(2).join('\n\n')] : parts
 }

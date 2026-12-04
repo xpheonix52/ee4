@@ -73,6 +73,8 @@ type Step = { action: string; ok: boolean; detail: string }
 
 async function runAction(a: Action, ctx: any, auto: Automation, state: { replied: boolean }): Promise<string> {
   const chatId: string | undefined = a.chat_id || ctx.chat?.id
+  // Team automations never act on a private number, whatever chat a step names.
+  if (chatId && isPrivateNumber(getChat(chatId)?.number_id)) throw new Error('This step targets a private chat, which automations may not touch')
   const needChat = () => { if (!chatId) throw new Error('This action needs a chat, but the trigger has none. Pick a target chat.'); return chatId }
   switch (a.type) {
     case 'send_message': {

@@ -3,8 +3,7 @@ import cookieParser from 'cookie-parser'
 import path from 'node:path'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { api, HttpError, resolveActor } from './routes.js'
-import { hiddenNumbers } from './core.js'
+import { api, HttpError, hiddenForActor, resolveActor } from './routes.js'
 import { handleMcp } from './mcp.js'
 import { startAllNumbers } from './core.js'
 import { startBackground } from './background.js'
@@ -24,9 +23,11 @@ app.get('/healthz', (_req, res) => { res.json({ ok: true, version }) })
 app.use('/api/v1', api)
 
 app.post('/mcp', async (req, res) => {
-  const actor = resolveActor(req, true)
+  // MCP is for programs holding an API key, never a browser session; personal accounts have no business here.
+  const actor = resolveActor(req, true, true)
   if (!actor) { res.status(401).json({ jsonrpc: '2.0', error: { code: -32001, message: 'Unauthorized: send "Authorization: Bearer <api key>" or add ?key=<api key> to the URL' }, id: null }); return }
-  await handleMcp(req, res, hiddenNumbers(actor.userId))
+  if (actor.role === 'personal') { res.status(403).json({ jsonrpc: '2.0', error: { code: -32003, message: 'Personal accounts cannot use the team MCP server' }, id: null }); return }
+  await handleMcp(req, res, hiddenForActor(actor))
 })
 app.all('/mcp', (_req, res) => { res.status(405).json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed. Use POST.' }, id: null }) })
 
