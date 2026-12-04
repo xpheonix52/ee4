@@ -167,9 +167,9 @@ api.post('/start', async (req, res) => {
     db.prepare('INSERT INTO users(id, email, name, password_hash, role, created_at) VALUES(?,?,?,?,?,?)').run(userId, email, name, hashPassword(token(24)), 'personal', now())
     u = { id: userId }
   }
-  const r = await startManager(u.id, name, digits, sandboxSignup())
+  // Signed in first, so a slow or failed link can simply be retried from the same browser.
   startSession(res, u.id)
-  res.json(r)
+  res.json(await startManager(u.id, name, digits, sandboxSignup()))
 })
 
 api.use(requireAuth)
@@ -403,6 +403,13 @@ api.patch('/chats/:id', (req, res) => {
   const p = req.body || {}
   if (p.status && !['open', 'closed'].includes(p.status)) bad('status must be open or closed')
   if (p.ai_mode && !['default', 'on', 'off'].includes(p.ai_mode)) bad('ai_mode must be default, on or off')
+  if (p.props && typeof p.props === 'object') {
+    // What a person sets by hand is never overwritten by the automatic contact mapping.
+    const old = core.getChat(req.params.id).props || {}
+    p.props = { ...p.props }
+    if (p.props.relationship && p.props.relationship !== old.relationship) p.props.relationship_by_owner = 'yes'
+    if (p.props.how_i_write && p.props.how_i_write !== old.how_i_write) p.props.how_i_write_by_owner = 'yes'
+  }
   res.json(core.updateChat(req.params.id, p))
 })
 api.post('/chats/:id/read', (req, res) => res.json(need(core.updateChat(req.params.id, { unread: 0 }), 'Chat not found')))

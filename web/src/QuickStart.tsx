@@ -40,6 +40,12 @@ export default function QuickStart({ invite, defaultName = '', onDone }: { invit
       <div className="mx-auto mt-4 max-w-xs rounded-xl bg-[#d9fdd3] px-4 py-3 text-left text-sm">Try sending it:<br /><b>who needs a reply?</b></div>
     </div>
   )
+  if (started && number?.manager?.linkError) return (
+    <div data-testid="quickstart-wrong-phone">
+      <div className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{number.manager.linkError}</div>
+      <button className="btn btn-primary mt-4 w-full" onClick={() => { setStarted(null); setNumber(null) }}>Start again</button>
+    </div>
+  )
   if (started) return (
     <div data-testid="quickstart-code">
       <h2 className="text-lg font-semibold">Now link your WhatsApp</h2>

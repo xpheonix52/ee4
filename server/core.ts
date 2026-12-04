@@ -24,28 +24,42 @@ export const getNumber = (numberId: string) => db.prepare('SELECT * FROM numbers
 export const listNumbers = () => (db.prepare('SELECT * FROM numbers ORDER BY created_at').all() as any[]).map(numberView)
 export const getTransport = (numberId: string) => transports.get(numberId)
 
+const rejected = new Set<string>()
+/** Same phone however it was typed: "0123456789", "60123456789" and "+60 12-345 6789" all match. */
+export const samePhone = (a?: string | null, b?: string | null) => {
+  const tail = (v?: string | null) => String(v || '').replace(/\D/g, '').replace(/^0+/, '').slice(-9)
+  return tail(a).length >= 7 && tail(a) === tail(b)
+}
 export async function startNumber(n: { id: string; kind: string }) {
   await transports.get(n.id)?.stop()
   const handlers = {
     onStatus: (status: string, extra?: { qr?: string | null; phone?: string; lid?: string }) => {
       if (extra?.qr) qrCodes.set(n.id, extra.qr)
       if (extra?.qr === null || status === 'connected' || status === 'disconnected') qrCodes.delete(n.id)
-      if (status === 'connected' && extra?.phone) {
-        // A quick-start link only works for the number the person typed: someone else scanning the code gets unlinked at once.
-        const expect = (() => { try { return JSON.parse(getNumber(n.id)?.manager || '{}').expectPhone } catch { return undefined } })()
-        if (expect && expect !== extra.phone) {
+      if (rejected.has(n.id)) return
+      if (status === 'connected') {
+        // A quick-start link only works for the number the person typed: any other phone that links is unlinked at
+        // once, and nothing it synced is kept.
+        const mgr = (() => { try { return JSON.parse(getNumber(n.id)?.manager || '{}') } catch { return {} } })()
+        if (mgr.expectPhone && !samePhone(mgr.expectPhone, extra?.phone)) {
           console.error(`[core] ${n.id}: linked phone does not match the number entered; unlinking`)
-          db.prepare("UPDATE numbers SET status = 'disconnected' WHERE id = ?").run(n.id)
-          setTimeout(() => transports.get(n.id)?.logout().catch(() => {}), 0)
+          rejected.add(n.id)
+          const t = transports.get(n.id)
+          transports.delete(n.id)
+          t?.logout().catch(() => {}).finally(() => rejected.delete(n.id))
+          const chatIds = (db.prepare('SELECT id FROM chats WHERE number_id = ?').all(n.id) as any[]).map((c) => c.id)
+          for (const c of chatIds) { db.prepare('DELETE FROM messages WHERE chat_id = ?').run(c); db.prepare('DELETE FROM chats WHERE id = ?').run(c) }
+          db.prepare("UPDATE numbers SET status = 'disconnected', manager = ? WHERE id = ?").run(JSON.stringify({ ...mgr, linkError: `A different WhatsApp number linked than the one entered (${mgr.expectPhone}). Link again from the phone with that number.` }), n.id)
           const row = getNumber(n.id); if (row) emit('number.status', numberView(row))
           return
         }
+        if (mgr.linkError) db.prepare('UPDATE numbers SET manager = ? WHERE id = ?').run(JSON.stringify({ ...mgr, linkError: undefined }), n.id)
       }
       db.prepare('UPDATE numbers SET status = ?, phone = COALESCE(?, phone), lid = COALESCE(?, lid) WHERE id = ?').run(status, extra?.phone ?? null, extra?.lid || null, n.id)
       const row = getNumber(n.id)
       if (row) emit('number.status', numberView(row))
     },
-    onMessage: (m: Incoming, history?: boolean) => { try { ingest(n.id, m, { silent: history }) } catch (e) { console.error('[core] ingest failed', e) } },
+    onMessage: (m: Incoming, history?: boolean) => { if (rejected.has(n.id) || !transports.has(n.id)) return; try { ingest(n.id, m, { silent: history }) } catch (e) { console.error('[core] ingest failed', e) } },
     onReaction: (r: { targetWaId: string; emoji: string; fromMe: boolean }) => {
       const msg = db.prepare('SELECT m.* FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.number_id = ? AND m.wa_id = ?').get(n.id, r.targetWaId) as any
       if (msg && r.emoji) emit('message.reaction', { message: messageView(msg), chat: getChat(msg.chat_id), reaction: { emoji: r.emoji, from_team: r.fromMe } })
