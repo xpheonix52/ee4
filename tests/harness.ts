@@ -82,6 +82,11 @@ export const hmac = (secret: string, body: string) => `sha256=${crypto.createHma
 /** Scripted OpenAI-compatible model: searches knowledge first, hands off when asked for a human. */
 export function openAiMock() {
   return mockServer(({ body, url }) => {
+    if (url.endsWith('/audio/transcriptions')) {
+      const spoken = Buffer.from(body.input_audio.data, 'base64').toString()
+      if (body.input_audio.format !== 'ogg') return { status: 400, body: { error: { message: 'expected ogg' } } }
+      return { body: { text: spoken === 'voice-mum' ? 'Mum here, are you coming for Sunday lunch?' : spoken === 'silence' ? '' : 'Okay so a few things. Find the opening hours of Ikea Damansara for me, and remind me later about the dentist.' } }
+    }
     if (url.endsWith('/models')) return { body: { data: [{ id: 'mock' }, { id: 'vendor/sonnet-8' }, { id: 'vendor/sonnet-9' }, { id: 'vendor/haiku-9' }] } }
     if (body.model === 'sonnet') return { status: 404, body: { error: { message: 'No endpoints found for sonnet.' } } }
     if (body.model === 'denied') return { status: 401, body: { error: { message: 'Incorrect API key provided' } } }
@@ -100,6 +105,9 @@ export function openAiMock() {
       const mem = /^remember that (.+)$/i.exec(String(last.content))
       if (mem) return call('remember', { note: mem[1] })
       if (/who needs|brief/i.test(String(last.content))) return call('inbox_overview', {})
+      if (/opening hours of Ikea/i.test(String(last.content))) return call('web_search', { query: 'Ikea Damansara opening hours' })
+      const newPerson = /^text (\d+) (.+)$/i.exec(String(last.content))
+      if (newPerson) return call('message_new_person', { phone: newPerson[1], name: 'New Friend', text: newPerson[2] })
       if (/format test/i.test(String(last.content))) return say('**Mum** is waiting\n## Today\n- item one\n---\nSecond message')
       if (/ask me something/i.test(String(last.content))) return say('Want me to send it?')
     }

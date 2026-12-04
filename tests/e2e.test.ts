@@ -10,7 +10,7 @@ import { App, openAiMock } from './harness.ts'
 const { chromium } = createRequire(import.meta.url)('playwright')
 const app = new App(4320)
 const shots = process.env.SHOTS_DIR
-let browser: any, page: any, llm: any, inviteUrl = ''
+let browser: any, page: any, llm: any, inviteUrl = '', personal: any
 const problems: string[] = []
 
 const shot = async (name: string) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: `${shots}/${name}.png` }) } }
@@ -65,7 +65,7 @@ test('connect a sandbox number', async () => {
   inviteUrl = (await page.getByTestId('invite-card').locator('code').innerText()).trim()
   assert.match(inviteUrl, /\/start\?invite=[\w-]{10,}$/)
   await shot('02-numbers')
-  const personal = (await app.ok('GET', '/numbers')).find((n: any) => n.name === 'My personal')
+  personal = (await app.ok('GET', '/numbers')).find((n: any) => n.name === 'My personal')
   await app.ok('POST', `/numbers/${personal.id}/simulate`, { from: '15558888', name: 'Private Friend', text: 'dinner tonight?' })
 })
 
@@ -297,6 +297,11 @@ test('self-training learns from a teammate, and the assistant works across the w
   await nav('Inbox')
   await page.getByTestId('chat-list').getByText('Notes to self', { exact: true }).click()
   await page.getByTestId('messages').getByText(/🤖 ANSWER: .*Private Friend/).waitFor()
+  // A voice note arrives on the managed number and shows as text in the inbox.
+  await app.ok('POST', `/numbers/${personal.id}/simulate`, { from: '15558888', name: 'Private Friend', voice: 'voice-mum' })
+  await page.getByTestId('chat-list').getByText('Private Friend', { exact: true }).click()
+  await page.getByTestId('transcript').getByText(/Sunday lunch/).waitFor()
+  await page.getByTestId('chat-list').getByText('Notes to self', { exact: true }).click()
   await see('WhatsApp Manager', { exact: true })
 
   // Inbox extras: needs-reply filter, custom properties, ticket straight from a message.

@@ -8,6 +8,7 @@ import * as kb from './knowledge.js'
 import { SandboxTransport, withTimeout } from './wa.js'
 import { agentReply, aiConfig, assistant, generate, aiConfigured, listModels, playground, runModel, PERSONALITIES } from './ai.js'
 import { runTraining } from './training.js'
+import { transcribeMessage } from './listen.js'
 import { backupPath, createBackup, listBackups } from './backup.js'
 import { BOT, handleOwnerMessage, learnStyle, managerOf, saveManager, selfChat, welcomeIfNew } from './manager.js'
 import { buildContext, executeAutomation, getAutomation, listAutomations, saveAutomation, seedStarterAutomations, TRIGGERS } from './automations.js'
@@ -341,9 +342,11 @@ api.delete('/numbers/:id', manageNumber, async (req, res) => { await core.remove
 api.post('/numbers/:id/simulate', (req, res) => {
   const t = core.getTransport(String(req.params.id))
   if (!(t instanceof SandboxTransport)) bad('Only sandbox numbers can simulate incoming messages')
-  if (req.body.self) { (t as SandboxTransport).simulateSelf(str(req.body.text, 'text')); return res.json({ ok: true }) }
+  // Sandbox voice notes: the audio is just bytes here; what gets tested is the transcription step.
+  const voice = req.body.voice ? Buffer.from(String(req.body.voice)) : undefined
+  if (req.body.self) { (t as SandboxTransport).simulateSelf(voice ? '' : str(req.body.text, 'text'), voice); return res.json({ ok: true }) }
   if (req.body.from_phone_to) { (t as SandboxTransport).simulateFromPhone(String(req.body.from_phone_to), str(req.body.text, 'text')); return res.json({ ok: true }) }
-  ;(t as SandboxTransport).simulate({ from: str(req.body.from, 'from'), name: req.body.name, text: str(req.body.text, 'text'), group: req.body.group, timestamp: Number(req.body.timestamp) || undefined })
+  ;(t as SandboxTransport).simulate({ voice, from: str(req.body.from, 'from'), name: req.body.name, text: voice ? '' : str(req.body.text, 'text'), group: req.body.group, timestamp: Number(req.body.timestamp) || undefined })
   res.json({ ok: true })
 })
 
@@ -663,6 +666,17 @@ api.post('/scheduled', async (req, res) => {
 api.delete('/scheduled/:id', (req, res) => { db.prepare('DELETE FROM scheduled WHERE id = ?').run(req.params.id); res.json({ ok: true }) })
 
 // ---------- settings & analytics ----------
+const webView = () => { const w = getSetting('web'); return { ...w, firecrawlKey: w.firecrawlKey ? `${w.firecrawlKey.slice(0, 5)}…${w.firecrawlKey.slice(-4)}` : '', has_firecrawl_key: !!w.firecrawlKey } }
+api.get('/web-settings', (_req, res) => res.json(webView()))
+api.put('/web-settings', admin, (req, res) => {
+  const { firecrawlKey, has_firecrawl_key: _h, ...rest } = req.body || {}
+  setSetting('web', { ...rest, ...(typeof firecrawlKey === 'string' && !firecrawlKey.includes('…') ? { firecrawlKey: firecrawlKey.trim() } : {}) })
+  res.json(webView())
+})
+api.post('/messages/:id/transcribe', async (req, res) => {
+  need(visibleChat(req, core.getMessage(req.params.id)?.chat_id), 'Message not found')
+  res.json({ transcript: await transcribeMessage(String(req.params.id)).catch((e) => bad(e.message)) })
+})
 api.get('/settings', (_req, res) => res.json({ workspace: getSetting('workspace'), businessHours: getSetting('businessHours'), sending: getSetting('sending'), flagging: getSetting('flagging') }))
 api.put('/settings', admin, (req, res) => {
   for (const k of ['workspace', 'businessHours', 'sending', 'flagging'] as const) if (req.body[k] && typeof req.body[k] === 'object') setSetting(k, req.body[k])

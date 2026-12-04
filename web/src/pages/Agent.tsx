@@ -231,6 +231,7 @@ function Tools({ s, set, SaveBar, admin }: any) {
       <SaveBar />
     </div>
 
+    <WebAccess admin={admin} />
     <div className="card p-5">
       <div className="flex items-center justify-between"><h2 className="font-medium">Custom tools</h2>{admin && <button className="btn btn-outline" onClick={() => setEditing({ name: '', description: '', method: 'GET', url: '', auth: { type: 'none' }, params: [] })}><Plus size={14} />Add tool</button>}</div>
       <p className="mb-3 text-sm text-slate-500">Point the agent at any HTTP API: look up an order, check stock, book a slot, update your CRM. It collects the parameters from the conversation, calls the API and uses the answer.</p>
@@ -373,6 +374,22 @@ function Logs() {
           </div>
         ))}
       </div>
+    </div>
+  )
+}
+
+function WebAccess({ admin }: { admin: boolean }) {
+  const run = useAction()
+  const saved = useData('/web-settings')
+  const [key, setKey] = useState('')
+  return (
+    <div className="card space-y-3 p-5">
+      <h2 className="font-medium">Web search and voice notes</h2>
+      <p className="text-sm text-slate-500">The WhatsApp Manager can search the web and read pages (through Firecrawl), and understands voice notes (through your OpenRouter or OpenAI key, using Whisper). Web search works without a Firecrawl key at low volume; add one for heavier use.</p>
+      <Field label="Firecrawl API key (optional)" hint={saved.data?.has_firecrawl_key ? `Saved: ${saved.data.firecrawlKey}. Paste a new one to replace it.` : 'From firecrawl.dev. Starts with fc-.'}>
+        <input className="input font-mono" type="password" autoComplete="off" aria-label="Firecrawl API key" value={key} onChange={(e) => setKey(e.target.value)} placeholder={saved.data?.has_firecrawl_key ? '••••••••' : 'fc-…'} />
+      </Field>
+      {admin && <button className="btn btn-outline" disabled={!key.trim()} onClick={async () => { if (await run(() => api('PUT', '/web-settings', { firecrawlKey: key }), 'Firecrawl key saved')) { setKey(''); saved.reload() } }}>Save key</button>}
     </div>
   )
 }

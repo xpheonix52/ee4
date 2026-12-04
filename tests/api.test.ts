@@ -481,6 +481,32 @@ test('WhatsApp Manager: a personal assistant you text from your own notes-to-sel
   assert.equal((await msgs(self.id)).filter((m: any) => /no longer matters/.test(m.text)).length, 1, 'chased once')
   await sara.ok('PATCH', `/numbers/${mine.id}`, { manager: { proactive: false } })
 
+  // Voice notes: hers become instructions (several in one), contacts' become readable text. The web is one tool away.
+  const web = await mockServer(({ url, body }) => url === '/v2/search'
+    ? { body: { success: true, data: { web: [{ title: 'IKEA Damansara opening hours', url: 'https://ikea.example/damansara', description: `Open daily 10am to 10pm (searched: ${body.query})` }] } } }
+    : { body: { success: true, data: { markdown: '# Hours\nOpen daily 10am to 10pm' } } })
+  mocks.push(web)
+  await app.ok('PUT', '/web-settings', { firecrawlUrl: web.url, firecrawlKey: 'fc-secret-key-123' })
+  assert.ok(!JSON.stringify(await app.ok('GET', '/web-settings')).includes('fc-secret-key-123'), 'the Firecrawl key is never shown in full')
+  await sim({ self: true, voice: 'owner-voice' })
+  const voiceNote = await until(async () => (await msgs(self.id)).find((m: any) => m.type === 'audio' && m.transcript), 'her voice note transcribed')
+  assert.match(voiceNote.transcript, /opening hours of Ikea Damansara/)
+  const answer = await until(async () => (await msgs(self.id)).find((m: any) => m.sent_by === 'manager' && /Open daily 10am to 10pm/.test(m.text)), 'answer from the web')
+  assert.ok(answer)
+  assert.equal(web.calls[0].url, '/v2/search'); assert.equal(web.calls[0].headers.authorization, 'Bearer fc-secret-key-123')
+  const heard = llm.calls.filter((c: any) => /personal WhatsApp manager/.test(c.body.messages?.[0]?.content || '')).at(-2).body.messages.at(-1).content as string
+  assert.match(heard, /^\[Voice note from the owner, transcribed\. It may hold several requests/)
+  await sim({ from: '15551001', name: 'Mum', voice: 'voice-mum' })
+  await until(async () => (await msgs(mum.id)).some((m: any) => m.type === 'audio' && m.transcript === 'Mum here, are you coming for Sunday lunch?'), "Mum's voice note transcribed")
+  await sim({ self: true, voice: 'silence' })
+  await until(async () => (await msgs(self.id)).some((m: any) => m.sent_by === 'manager' && /couldn't listen to that voice note/.test(m.text)), 'an empty voice note is answered, not ignored')
+
+  // Reaching someone new by number.
+  await sim({ self: true, text: 'text 15559999 hello there' })
+  const fresh = await until(async () => (await chats()).find((c: any) => c.phone === '15559999'), 'new chat created')
+  assert.deepEqual((await msgs(fresh.id)).map((m: any) => [m.direction, m.text, m.sent_by]), [['out', 'hello there', 'manager']])
+  assert.equal(fresh.name, 'New Friend')
+
   // Scheduled brief and follow-up reminders arrive in her own chat.
   const before = (await msgs(self.id)).length
   const t = new Date(), t2 = new Date(Date.now() + 60_000)

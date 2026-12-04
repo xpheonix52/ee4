@@ -264,7 +264,7 @@ function Bubble({ m, group, onTicket, onFlag }: { m: any; group: boolean; onTick
         {m.media_url && (m.type === 'image' || m.type === 'sticker'
           ? <a href={m.media_url} target="_blank" rel="noreferrer"><img src={m.media_url} alt="Attachment" className="my-1 max-h-64 rounded-lg" /></a>
           : m.type === 'video' ? <video src={m.media_url} controls className="my-1 max-h-64 rounded-lg" />
-          : m.type === 'audio' ? <audio src={m.media_url} controls className="my-1" />
+          : m.type === 'audio' ? <><audio src={m.media_url} controls className="my-1" /><Transcript m={m} /></>
           : <a href={m.media_url} target="_blank" rel="noreferrer" className="my-1 flex items-center gap-2 rounded-lg bg-black/5 px-2 py-1.5 text-sm underline"><FileText size={16} />{m.media_name || 'Document'}</a>)}
         {m.text && <div className="break-words whitespace-pre-wrap">{m.text}</div>}
         {!m.text && !m.media_url && <div className="text-slate-500 italic">[{m.type}]</div>}
@@ -417,4 +417,14 @@ function FollowUp({ chat, patch }: { chat: any; patch: (p: any) => void }) {
       <div className="mt-1.5 flex gap-1"><input type="datetime-local" className="input !py-1" aria-label="Custom follow-up time" value={custom} onChange={(e) => setCustom(e.target.value)} /><button className="btn btn-outline !py-1" disabled={!custom} onClick={() => at(new Date(custom).getTime())}>Set</button></div>
     </div>
   )
+}
+
+/** A voice note's text: shown when it exists, or one click away. */
+function Transcript({ m }: { m: any }) {
+  const run = useAction()
+  const [text, setText] = useState<string | null>(m.transcript || null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { if (m.transcript) setText(m.transcript) }, [m.transcript])
+  if (text) return <div className="mb-1 rounded-md bg-black/5 px-2 py-1 text-xs text-slate-700 italic" data-testid="transcript">“{text}”</div>
+  return <button className="mb-1 cursor-pointer text-xs font-medium text-brand-700" disabled={busy} onClick={async () => { setBusy(true); const r = await run(() => api('POST', `/messages/${m.id}/transcribe`, {})); setBusy(false); if (r?.transcript) setText(r.transcript) }}>{busy ? 'Listening…' : 'Show as text'}</button>
 }

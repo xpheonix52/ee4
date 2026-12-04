@@ -230,9 +230,12 @@ function Manager({ number, onSaved }: { number: any; onSaved: () => void }) {
             <div className="rounded-lg bg-white px-3 py-1.5">1 yes, 2 skip, 3 say I'm busy this week</div>
             <div className="rounded-lg bg-white px-3 py-1.5">remember that Mum prefers calls</div>
             <div className="rounded-lg bg-white px-3 py-1.5">remind me about the plumber tomorrow 9am</div>
+            <div className="rounded-lg bg-white px-3 py-1.5">🎤 or just send a voice note, even a long one with several things in it</div>
+            <div className="rounded-lg bg-white px-3 py-1.5">find a good dentist near Bangsar and text me 3 options</div>
+            <div className="rounded-lg bg-white px-3 py-1.5">text 60123456789: hi, it's Hatim, are you free Friday?</div>
           </div>
         </div>
-        <p className="text-xs text-slate-500">It uses the AI model set under AI Agent &gt; Model. Voice notes are not understood yet: type your instructions. Team automations and the team AI agent never touch a private number.</p>
+        <p className="text-xs text-slate-500">It uses the AI model set under AI Agent &gt; Model. Voice notes need an OpenRouter or OpenAI key there. Team automations and the team AI agent never touch a private number.</p>
         {number.kind === 'sandbox' && (
           <div className="rounded-lg border border-dashed border-slate-300 p-3">
             <div className="label">Sandbox: pretend to text yourself</div>

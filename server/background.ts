@@ -9,6 +9,7 @@ import { aiConfigured, aiShouldFlag } from './ai.js'
 import { maybeAutoReply, snoozeAgent } from './ai.js'
 import { maybeScheduledTraining } from './training.js'
 import { maybeNightlyBackup } from './backup.js'
+import { transcribeMessage } from './listen.js'
 import { handleOwnerMessage, isSelfChat, managerEnabled, managerSay, managerTick, welcomeIfNew, BOT } from './manager.js'
 import { getNumber } from './core.js'
 
@@ -47,6 +48,16 @@ export function startBackground() {
     if (evt.event === 'number.status' && evt.data?.status === 'connected') welcomeIfNew(evt.data.id).catch((e) => console.error('[manager] welcome failed', e))
     if (evt.meta?.stale) return
     // The owner texting their own "Message yourself" chat is talking to their WhatsApp Manager.
+    // Voice notes on a number with a manager are turned into text, so the manager (and you) can read them.
+    if ((evt.event === 'message.received' || (evt.event === 'message.sent' && evt.meta?.sentBy === 'phone')) && evt.data.message?.type === 'audio' && evt.data.message.media_url && managerEnabled(evt.data.chat.number_id)) {
+      const chat = evt.data.chat, mid = evt.data.message.id
+      const self = evt.event === 'message.sent' && isSelfChat(getNumber(chat.number_id), chat)
+      transcribeMessage(mid).then((text) => { if (text && self) return handleOwnerMessage(chat.number_id, chat.id) }).catch((e) => {
+        console.error('[voice] transcription failed:', e?.message || e)
+        if (self) managerSay(chat.number_id, `I couldn't listen to that voice note: ${e?.message || e}. Could you type it instead?`).catch(() => {})
+      })
+      if (evt.event === 'message.sent') return
+    }
     if (evt.event === 'message.sent' && evt.meta?.sentBy === 'phone' && evt.data.message?.text && !evt.data.message.text.startsWith(BOT)) {
       const chat = evt.data.chat
       if (managerEnabled(chat.number_id) && isSelfChat(getNumber(chat.number_id), chat)) { handleOwnerMessage(chat.number_id, chat.id).catch((e) => console.error('[manager] failed', e)); return }

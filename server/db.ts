@@ -92,6 +92,7 @@ addColumn('chats', 'ai_snooze_until', 'INTEGER')
 addColumn('numbers', 'owner_ids', 'TEXT') // JSON list of user ids; empty means the whole team can see it
 addColumn('api_keys', 'user_id', 'TEXT')
 addColumn('numbers', 'lid', 'TEXT')
+addColumn('messages', 'transcript', 'TEXT')
 addColumn('numbers', 'manager', 'TEXT')
 addColumn('messages', 'flagged', 'INTEGER NOT NULL DEFAULT 0')
 db.exec('CREATE TABLE IF NOT EXISTS audit_log (id TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT, created_at INTEGER NOT NULL)')
@@ -122,6 +123,7 @@ export type Settings = {
   sending: { minDelayMs: number; maxDelayMs: number; broadcastMinDelayMs: number; broadcastMaxDelayMs: number; broadcastDailyLimit: number }
   flagging: { mode: 'smart' | 'ai' | 'off'; rules: string }
   signup: { token: string }
+  web: { firecrawlKey: string; firecrawlUrl: string; transcriptionModel: string }
   ai: {
     provider: 'anthropic' | 'openai'; apiKey: string; baseUrl: string; model: string
     agentName: string; instructions: string; replyInGroups: boolean; handoffMessage: string
@@ -137,6 +139,7 @@ const DEFAULTS: Settings = {
   sending: { minDelayMs: 1500, maxDelayMs: 4000, broadcastMinDelayMs: 8000, broadcastMaxDelayMs: 20000, broadcastDailyLimit: 200 },
   flagging: { mode: 'smart', rules: '' },
   signup: { token: '' },
+  web: { firecrawlKey: '', firecrawlUrl: '', transcriptionModel: '' },
   ai: {
     provider: 'anthropic', apiKey: '', baseUrl: '', model: 'claude-opus-5-5', agentName: 'Assistant',
     instructions: 'You are a friendly, concise support assistant replying on WhatsApp. Answer using the knowledge hub. If you are not sure or the customer asks for a person, hand off to a human.',

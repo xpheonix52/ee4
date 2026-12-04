@@ -56,22 +56,22 @@ export class SandboxTransport implements Transport {
   react(targetWaId: string, emoji: string, fromMe: boolean) { this.h.onReaction({ targetWaId, emoji, fromMe }) }
   /** Inject a message as if a customer sent it. */
   /** The owner typing in their own "Message yourself" chat on the phone. */
-  simulateSelf(text: string) {
-    this.h.onMessage({ waId: `sbxself_${token(8)}`, jid: 'sandbox@s.whatsapp.net', chatType: 'dm', phone: 'sandbox', fromMe: true, type: 'text', text, timestamp: Date.now() })
+  simulateSelf(text: string, voice?: Buffer) {
+    this.h.onMessage({ waId: `sbxself_${token(8)}`, jid: 'sandbox@s.whatsapp.net', chatType: 'dm', phone: 'sandbox', fromMe: true, type: voice ? 'audio' : 'text', text: voice ? '' : text, media: voice ? { buffer: voice, mime: 'audio/ogg; codecs=opus' } : undefined, timestamp: Date.now() })
   }
   /** The owner replying to someone from the phone itself. */
   simulateFromPhone(to: string, text: string) {
     const digits = to.replace(/\D/g, '')
     this.h.onMessage({ waId: `sbxout_${token(8)}`, jid: `${digits}@s.whatsapp.net`, chatType: 'dm', phone: digits, fromMe: true, type: 'text', text, timestamp: Date.now() })
   }
-  simulate(m: { from: string; name?: string; text: string; group?: string; timestamp?: number }) {
+  simulate(m: { from: string; name?: string; text: string; group?: string; timestamp?: number; voice?: Buffer }) {
     const digits = m.from.replace(/\D/g, '')
     const senderJid = `${digits}@s.whatsapp.net`
     const groupJid = m.group ? `${m.group.toLowerCase().replace(/[^a-z0-9]+/g, '-')}@g.us` : undefined
     this.h.onMessage({
       waId: `sbxin_${token(8)}`, jid: groupJid || senderJid, chatType: groupJid ? 'group' : 'dm',
       chatName: m.group || m.name, phone: groupJid ? undefined : digits, senderJid, senderName: m.name || digits,
-      fromMe: false, type: 'text', text: m.text, timestamp: m.timestamp || Date.now(),
+      fromMe: false, type: m.voice ? 'audio' : 'text', text: m.voice ? '' : m.text, media: m.voice ? { buffer: m.voice, mime: 'audio/ogg; codecs=opus' } : undefined, timestamp: m.timestamp || Date.now(),
     })
   }
 }
