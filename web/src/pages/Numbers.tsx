@@ -175,6 +175,8 @@ function Manager({ number, onSaved }: { number: any; onSaved: () => void }) {
   const [m, setM] = useState<any>({ ...number.manager, morning: number.manager.digestTimes[0] || '', evening: number.manager.digestTimes[1] || '' })
   const [busy, setBusy] = useState(false)
   const [say, setSay] = useState('')
+  const [models, setModels] = useState<string[]>([])
+  useEffect(() => { api('GET', '/ai/models').then((r) => setModels(r.models)).catch(() => {}) }, [])
   const set = (p: any) => setM({ ...m, ...p })
   const save = async (extra: any = {}) => {
     const { morning, evening, digestTimes: _d, ...rest } = { ...m, ...extra }
@@ -186,11 +188,25 @@ function Manager({ number, onSaved }: { number: any; onSaved: () => void }) {
       <div className="space-y-4">
         <label className="flex items-start gap-3 text-sm"><Toggle label="WhatsApp Manager on" checked={m.enabled} onChange={(v) => save({ enabled: v })} /><span><span className="font-medium">Switch the manager on for {number.name}</span><span className="block text-xs text-slate-500">It reads this number's chats and nothing else.</span></span></label>
         <Field label="Your name"><input className="input" value={m.ownerName} onChange={(e) => set({ ownerName: e.target.value })} placeholder="How it should think of you" /></Field>
+        <label className="flex items-start gap-3 text-sm"><Toggle label="Check in on me" checked={m.proactive} onChange={(v) => set({ proactive: v })} /><span><span className="font-medium">Message me first when it matters</span><span className="block text-xs text-slate-500">A heads-up when someone has waited too long, and one reminder if I don't answer its question.</span></span></label>
+        {m.proactive && (
+          <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-50 p-3 text-sm">
+            <Field label="Heads-up after (minutes waiting)"><input type="number" min={5} className="input" aria-label="Heads-up after minutes" value={m.nudgeAfterMinutes} onChange={(e) => set({ nudgeAfterMinutes: Number(e.target.value) })} /></Field>
+            <Field label="Remind me after (minutes)"><input type="number" min={15} className="input" aria-label="Remind me after minutes" value={m.chaseAfterMinutes} onChange={(e) => set({ chaseAfterMinutes: Number(e.target.value) })} /></Field>
+            <Field label="Quiet from"><input type="time" className="input" aria-label="Quiet from" value={m.quietStart} onChange={(e) => set({ quietStart: e.target.value })} /></Field>
+            <Field label="Quiet until"><input type="time" className="input" aria-label="Quiet until" value={m.quietEnd} onChange={(e) => set({ quietEnd: e.target.value })} /></Field>
+          </div>
+        )}
         <label className="flex items-start gap-3 text-sm"><Toggle label="Ask before sending" checked={m.confirm} onChange={(v) => set({ confirm: v })} /><span><span className="font-medium">Ask me before sending</span><span className="block text-xs text-slate-500">It shows you the exact message and waits for your yes. Recommended.</span></span></label>
         <div className="grid grid-cols-2 gap-2">
           <Field label="Morning brief"><input type="time" className="input" aria-label="Morning brief" value={m.morning} onChange={(e) => set({ morning: e.target.value })} /></Field>
           <Field label="Evening brief (optional)"><input type="time" className="input" aria-label="Evening brief" value={m.evening} onChange={(e) => set({ evening: e.target.value })} /></Field>
         </div>
+        <Field label="How it should talk to you (optional)" hint="Its default is a warm, direct PA. Add anything you want different."><textarea className="input" rows={2} value={m.tone} onChange={(e) => set({ tone: e.target.value })} placeholder="More casual, mix in Manglish. Keep briefs to 5 people max." /></Field>
+        <Field label="AI model for your manager (optional)" hint="Leave empty to use the workspace model. A stronger model (for example a Claude Sonnet) sounds more like you and judges better.">
+          <input className="input" list="manager-models" aria-label="Manager model" value={m.model} onChange={(e) => set({ model: e.target.value })} placeholder="Same as the workspace" />
+          <datalist id="manager-models">{models.filter((x) => /claude|gpt|gemini/i.test(x)).slice(0, 200).map((x) => <option key={x} value={x} />)}</datalist>
+        </Field>
         <Field label="What it should know about you" hint='It adds to this when you text it "remember that …".'><textarea className="input" rows={4} value={m.memory} onChange={(e) => set({ memory: e.target.value })} placeholder={'Aisha is my sister.\nNever reply to anything about money without asking me.\nI do not answer work messages after 8pm.'} /></Field>
         <Field label="How you write" hint="Learned from the messages you send. You can edit it.">
           <textarea className="input !text-xs" rows={5} value={m.style} onChange={(e) => set({ style: e.target.value })} placeholder="Not learned yet." />

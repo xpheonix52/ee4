@@ -100,6 +100,8 @@ export function openAiMock() {
       const mem = /^remember that (.+)$/i.exec(String(last.content))
       if (mem) return call('remember', { note: mem[1] })
       if (/who needs|brief/i.test(String(last.content))) return call('inbox_overview', {})
+      if (/format test/i.test(String(last.content))) return say('**Mum** is waiting\n## Today\n- item one\n---\nSecond message')
+      if (/ask me something/i.test(String(last.content))) return say('Want me to send it?')
     }
     const order = /order ([A-Z]+-\d+)/.exec(String(last.content))
     if (last.role === 'user' && order && tools.includes('order_status')) return call('order_status', { order_id: order[1] })

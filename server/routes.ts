@@ -292,7 +292,7 @@ api.post('/numbers', async (req, res) => {
 })
 api.patch('/numbers/:id', manageNumber, (req, res) => {
   if (req.actor!.role !== 'admin' && 'owner_ids' in req.body && !(Array.isArray(req.body.owner_ids) && req.body.owner_ids.length)) bad('Only admins can make a number visible to the whole team')
-  if (req.body.manager && typeof req.body.manager === 'object') { const { style: _s, lastDigest: _l, ...m } = req.body.manager; saveManager(String(req.params.id), { ...m, ...(typeof req.body.manager.style === 'string' ? { style: req.body.manager.style } : {}) }) }
+  if (req.body.manager && typeof req.body.manager === 'object') { const { style: _s, lastDigest: _l, nudged: _n, lastNudgeAt: _a, chasedId: _c, chaseReplyId: _r, ...m } = req.body.manager; for (const k of ['nudgeAfterMinutes', 'nudgeEveryMinutes', 'chaseAfterMinutes'] as const) if (k in m) m[k] = Math.max(0, Number(m[k]) || 0); saveManager(String(req.params.id), { ...m, ...(typeof req.body.manager.style === 'string' ? { style: req.body.manager.style } : {}) }) }
   const n = need(core.getNumber(String(req.params.id)))
   db.prepare('UPDATE numbers SET name = ?, ai_enabled = ?, owner_ids = ? WHERE id = ?').run(req.body.name || n.name, req.body.ai_enabled == null ? n.ai_enabled : req.body.ai_enabled ? 1 : 0, 'owner_ids' in req.body ? ownersInput(req, req.body.owner_ids) : n.owner_ids, n.id)
   emit('number.status', core.numberView(core.getNumber(n.id)))

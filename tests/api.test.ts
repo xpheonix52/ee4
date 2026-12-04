@@ -453,6 +453,34 @@ test('WhatsApp Manager: a personal assistant you text from your own notes-to-sel
   await until(async () => (await msgs(self.id)).some((m: any) => /No such chat on this number/.test(m.text)), 'refused')
   assert.ok(!(await outbound(teamChat.id)).some((m: any) => m.text === 'leak attempt'))
 
+  // The manager's own voice: Markdown from the model becomes WhatsApp formatting, and "---" splits messages.
+  await sim({ self: true, text: 'format test' })
+  await until(async () => (await msgs(self.id)).some((m: any) => m.text === '🤖 Second message'), 'split message')
+  assert.ok((await msgs(self.id)).some((m: any) => m.text === '🤖 *Mum* is waiting\n*Today*\n• item one'), 'bold, heading and bullet converted')
+  assert.match(llm.calls.at(-1).body.messages[0].content, /chief of staff who texts[\s\S]*single asterisks/)
+
+  // A separate, better model can be used for the manager only.
+  await sara.ok('PATCH', `/numbers/${mine.id}`, { manager: { model: 'mock-manager-model', tone: 'Call me boss.' } })
+  await sim({ self: true, text: 'format test' })
+  await until(() => llm.calls.at(-1).body.model === 'mock-manager-model', 'manager model used')
+  assert.match(llm.calls.at(-1).body.messages[0].content, /Call me boss\./)
+  await sara.ok('PATCH', `/numbers/${mine.id}`, { manager: { model: '' } })
+
+  // Proactive: someone important waiting gets one heads-up, not a stream of them.
+  await sara.ok('PATCH', `/numbers/${mine.id}`, { manager: { quietStart: '00:00', quietEnd: '00:00', nudgeAfterMinutes: 0.001, nudgeEveryMinutes: 0 } })
+  await sim({ from: '15551004', name: 'Uncle Lim', text: 'Can you send me the invoice today?' })
+  await until(async () => (await msgs(self.id)).some((m: any) => m.sent_by === 'manager' && /Uncle Lim/.test(m.text)), 'proactive heads-up', 10000)
+  await sleep(1500)
+  assert.equal((await msgs(self.id)).filter((m: any) => m.sent_by === 'manager' && /Uncle Lim/.test(m.text)).length, 1, 'nudged once')
+
+  // Chasing: a question left unanswered gets exactly one follow-up.
+  await sara.ok('PATCH', `/numbers/${mine.id}`, { manager: { nudgeEveryMinutes: 999, chaseAfterMinutes: 0.003 } })
+  await sim({ self: true, text: 'ask me something' })
+  await until(async () => (await msgs(self.id)).some((m: any) => m.sent_by === 'manager' && /no longer matters/.test(m.text)), 'chase', 10000)
+  await sleep(1500)
+  assert.equal((await msgs(self.id)).filter((m: any) => /no longer matters/.test(m.text)).length, 1, 'chased once')
+  await sara.ok('PATCH', `/numbers/${mine.id}`, { manager: { proactive: false } })
+
   // Scheduled brief and follow-up reminders arrive in her own chat.
   const before = (await msgs(self.id)).length
   const t = new Date(), t2 = new Date(Date.now() + 60_000)

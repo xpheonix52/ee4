@@ -71,8 +71,8 @@ async function callTool(tools: Tool[], name: string, input: any, trace: AgentRes
   return output
 }
 
-async function runAnthropic(system: string, turns: Turn[], tools: Tool[]): Promise<AgentResult> {
-  const cfg = aiConfig()
+async function runAnthropic(system: string, turns: Turn[], tools: Tool[], model?: string): Promise<AgentResult> {
+  const cfg = { ...aiConfig(), ...(model ? { model } : {}) }
   const client = new Anthropic({ apiKey: cfg.apiKey, ...(cfg.baseUrl ? { baseURL: cfg.baseUrl } : {}) })
   const messages: Anthropic.MessageParam[] = turns.map((t) => ({ role: t.role, content: t.text }))
   const trace: AgentResult['trace'] = []
@@ -94,8 +94,8 @@ async function runAnthropic(system: string, turns: Turn[], tools: Tool[]): Promi
   throw new Error('The agent did not finish within the step limit')
 }
 
-async function runOpenAI(system: string, turns: Turn[], tools: Tool[]): Promise<AgentResult> {
-  const cfg = aiConfig()
+async function runOpenAI(system: string, turns: Turn[], tools: Tool[], model?: string): Promise<AgentResult> {
+  const cfg = { ...aiConfig(), ...(model ? { model } : {}) }
   const base = cfg.baseUrl
   const messages: any[] = [{ role: 'system', content: system }, ...turns.map((t) => ({ role: t.role, content: t.text }))]
   const trace: AgentResult['trace'] = []
@@ -123,11 +123,12 @@ async function runOpenAI(system: string, turns: Turn[], tools: Tool[]): Promise<
   throw new Error('The agent did not finish within the step limit')
 }
 
-export async function runModel(system: string, turns: Turn[], tools: Tool[] = []): Promise<AgentResult> {
+/** `model` overrides the workspace model for this call (the personal manager can use a different one). */
+export async function runModel(system: string, turns: Turn[], tools: Tool[] = [], model?: string): Promise<AgentResult> {
   if (!aiConfigured()) throw new Error('AI is not configured yet. Add a provider key under AI Agent.')
   while (turns.length && turns[0].role !== 'user') turns = turns.slice(1)
   if (!turns.length) throw new Error('Nothing to respond to')
-  return aiConfig().provider === 'openai' ? runOpenAI(system, turns, tools) : runAnthropic(system, turns, tools)
+  return aiConfig().provider === 'openai' ? runOpenAI(system, turns, tools, model || undefined) : runAnthropic(system, turns, tools, model || undefined)
 }
 
 // ---------- persona ----------

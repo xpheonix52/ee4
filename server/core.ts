@@ -13,7 +13,7 @@ export function numberView(n: any) {
   const owner_ids = ownersOf(n)
   let manager: any = {}
   try { manager = JSON.parse(n.manager || '{}') } catch { /* keep defaults */ }
-  return { ...n, ai_enabled: !!n.ai_enabled, qr: qrCodes.get(n.id) || null, owner_ids, private: owner_ids.length > 0, manager: { enabled: false, confirm: true, digestTimes: ['08:30'], style: '', memory: '', ownerName: '', ...manager } }
+  return { ...n, ai_enabled: !!n.ai_enabled, qr: qrCodes.get(n.id) || null, owner_ids, private: owner_ids.length > 0, manager: { enabled: false, confirm: true, digestTimes: ['08:30'], style: '', memory: '', ownerName: '', model: '', tone: '', proactive: true, quietStart: '22:00', quietEnd: '08:00', nudgeAfterMinutes: 30, nudgeEveryMinutes: 90, chaseAfterMinutes: 120, ...manager, nudged: undefined } }
 }
 /** Private numbers this person may NOT see. `null` means "no person" (an old API key): every private number is hidden. */
 export function hiddenNumbers(userId: string | null): string[] {
