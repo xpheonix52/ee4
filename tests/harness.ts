@@ -103,7 +103,11 @@ export function openAiMock() {
     }
     if (/JSON array only/.test(system)) return say(/TEAM: Yes, we deliver on Saturdays/.test(last.content) ? 'Here you go: [{"question": "Do you deliver on weekends?", "answer": "Yes, we deliver on Saturdays."}]' : '[]')
     if (/writing style/.test(system)) return say('- Short lowercase messages\n- Ends with "lah"')
+    if (/personal WhatsApp manager/.test(system) && /used every step/.test(String(last.content))) return say('WRAPPED UP: did a lot, more left')
+    if (/personal WhatsApp manager/.test(system) && /loop forever/.test(String(msgs.findLast((m: any) => m.role === 'user')?.content)) && tools.includes('remember')) return call('remember', { note: `step ${msgs.length}` })
     if (/personal WhatsApp manager/.test(system) && last.role === 'user') {
+      const many = /^contact (\S+) and (\d+) saying (.+)$/i.exec(String(last.content))
+      if (many) return call('message_many', { messages: [{ chat_id: many[1], text: many[3] }, { phone: many[2], name: 'Contractor', text: many[3] }] })
       const send = /^send (\S+) (.+)$/i.exec(String(last.content))
       if (send) return call('send_message', { chat_id: send[1], text: send[2] })
       const mem = /^remember that (.+)$/i.exec(String(last.content))

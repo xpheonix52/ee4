@@ -71,12 +71,15 @@ async function callTool(tools: Tool[], name: string, input: any, trace: AgentRes
   return output
 }
 
-async function runAnthropic(system: string, turns: Turn[], tools: Tool[], model?: string): Promise<AgentResult> {
+type RunOpts = { maxSteps?: number; wrapUp?: boolean }
+const WRAP_UP = '[You have used every step available for this request. Do not call any more tools. Tell the owner plainly what you finished, what is still left, and ask if you should carry on.]'
+
+async function runAnthropic(system: string, turns: Turn[], tools: Tool[], model?: string, opts: RunOpts = {}): Promise<AgentResult> {
   const cfg = { ...aiConfig(), ...(model ? { model } : {}) }
   const client = new Anthropic({ apiKey: cfg.apiKey, ...(cfg.baseUrl ? { baseURL: cfg.baseUrl } : {}) })
   const messages: Anthropic.MessageParam[] = turns.map((t) => ({ role: t.role, content: t.text }))
   const trace: AgentResult['trace'] = []
-  for (let step = 0; step < MAX_STEPS; step++) {
+  for (let step = 0; step < (opts.maxSteps || MAX_STEPS); step++) {
     const res = await client.messages.create({
       model: cfg.model, max_tokens: 16000, system, messages,
       ...(tools.length ? { tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.schema })) } : {}),
@@ -91,15 +94,18 @@ async function runAnthropic(system: string, turns: Turn[], tools: Tool[], model?
     })))
     messages.push({ role: 'user', content: results })
   }
-  throw new Error('The agent did not finish within the step limit')
+  if (!opts.wrapUp) throw new Error('The agent did not finish within the step limit')
+  ;(messages.at(-1)!.content as any[]).push({ type: 'text', text: WRAP_UP })
+  const last = await client.messages.create({ model: cfg.model, max_tokens: 4000, system, messages, tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.schema })), tool_choice: { type: 'none' } })
+  return { text: last.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('\n').trim(), trace }
 }
 
-async function runOpenAI(system: string, turns: Turn[], tools: Tool[], model?: string): Promise<AgentResult> {
+async function runOpenAI(system: string, turns: Turn[], tools: Tool[], model?: string, opts: RunOpts = {}): Promise<AgentResult> {
   const cfg = { ...aiConfig(), ...(model ? { model } : {}) }
   const base = cfg.baseUrl
   const messages: any[] = [{ role: 'system', content: system }, ...turns.map((t) => ({ role: t.role, content: t.text }))]
   const trace: AgentResult['trace'] = []
-  for (let step = 0; step < MAX_STEPS; step++) {
+  for (let step = 0; step < (opts.maxSteps || MAX_STEPS); step++) {
     const res = await fetch(`${base}/chat/completions`, {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
       body: JSON.stringify({
@@ -120,15 +126,22 @@ async function runOpenAI(system: string, turns: Turn[], tools: Tool[], model?: s
       messages.push({ role: 'tool', tool_call_id: c.id, content: await callTool(tools, c.function.name, input, trace) })
     }
   }
-  throw new Error('The agent did not finish within the step limit')
+  if (!opts.wrapUp) throw new Error('The agent did not finish within the step limit')
+  messages.push({ role: 'user', content: WRAP_UP })
+  const last = await fetch(`${base}/chat/completions`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
+    body: JSON.stringify({ model: cfg.model, messages, ...(tools.length ? { tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } })), tool_choice: 'none' } : {}) }), signal: AbortSignal.timeout(120000),
+  })
+  if (!last.ok) throw new Error(explain(last.status, await last.text(), cfg))
+  return { text: String(((await last.json()) as any).choices?.[0]?.message?.content || '').trim(), trace }
 }
 
 /** `model` overrides the workspace model for this call (the personal manager can use a different one). */
-export async function runModel(system: string, turns: Turn[], tools: Tool[] = [], model?: string): Promise<AgentResult> {
+export async function runModel(system: string, turns: Turn[], tools: Tool[] = [], model?: string, opts: RunOpts = {}): Promise<AgentResult> {
   if (!aiConfigured()) throw new Error('AI is not configured yet. Add a provider key under AI Agent.')
   while (turns.length && turns[0].role !== 'user') turns = turns.slice(1)
   if (!turns.length) throw new Error('Nothing to respond to')
-  return aiConfig().provider === 'openai' ? runOpenAI(system, turns, tools, model || undefined) : runAnthropic(system, turns, tools, model || undefined)
+  return aiConfig().provider === 'openai' ? runOpenAI(system, turns, tools, model || undefined, opts) : runAnthropic(system, turns, tools, model || undefined, opts)
 }
 
 // ---------- persona ----------

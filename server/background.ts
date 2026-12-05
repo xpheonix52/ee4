@@ -10,7 +10,7 @@ import { maybeAutoReply, snoozeAgent } from './ai.js'
 import { maybeScheduledTraining } from './training.js'
 import { maybeNightlyBackup } from './backup.js'
 import { transcribeMessage } from './listen.js'
-import { handleOwnerMessage, isSelfChat, managerEnabled, managerSay, managerTick, welcomeIfNew, BOT } from './manager.js'
+import { handleOwnerMessage, isManagerEcho, isSelfChat, managerEnabled, managerSay, managerTick, welcomeIfNew } from './manager.js'
 import { getNumber } from './core.js'
 
 // ---------- outgoing webhooks ----------
@@ -58,7 +58,12 @@ export function startBackground() {
       })
       if (self) return
     }
-    if (evt.event === 'message.sent' && evt.meta?.sentBy === 'phone' && evt.data.message?.text && !evt.data.message.text.startsWith(BOT)) {
+    if (evt.event === 'message.sent' && evt.meta?.sentBy === 'phone' && evt.data.message?.text && isSelfChat(getNumber(evt.data.chat.number_id), evt.data.chat) && isManagerEcho(evt.data.chat.number_id, evt.data.message.text)) {
+      // The manager's own message coming back (another device, a resync, the self chat under its other id): it is not the owner talking.
+      db.prepare("UPDATE messages SET sent_by = 'manager' WHERE id = ?").run(evt.data.message.id)
+      return
+    }
+    if (evt.event === 'message.sent' && evt.meta?.sentBy === 'phone' && evt.data.message?.text) {
       const chat = evt.data.chat
       if (managerEnabled(chat.number_id) && isSelfChat(getNumber(chat.number_id), chat)) { handleOwnerMessage(chat.number_id, chat.id).catch((e) => console.error('[manager] failed', e)); return }
     }
@@ -99,7 +104,7 @@ export async function tick() {
     db.prepare('UPDATE chats SET follow_up_notified = 1, unread = unread + 1, last_message_at = ? WHERE id = ?').run(now(), c.id)
     addNote(c.id, `Follow-up reminder${c.follow_up_note ? `: ${c.follow_up_note}` : ''}`, 'Reminder')
     const fc = getChat(c.id)
-    if (fc && managerEnabled(fc.number_id)) managerSay(fc.number_id, `⏰ Reminder about ${fc.name}${c.follow_up_note ? `: ${c.follow_up_note}` : ''}`).catch(() => {})
+    if (fc && managerEnabled(fc.number_id)) managerSay(fc.number_id, `Reminder: ${fc.name}${c.follow_up_note ? `: ${c.follow_up_note}` : ''}`).catch(() => {})
     updateChat(c.id, {})
   }
   await runTimedAutomations()

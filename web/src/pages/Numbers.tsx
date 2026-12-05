@@ -222,7 +222,7 @@ function Manager({ number, onSaved }: { number: any; onSaved: () => void }) {
           <div className="mb-2 font-medium">How to use it</div>
           <ol className="list-decimal space-y-1.5 pl-5 text-slate-700">
             <li>On your phone, open WhatsApp and find the chat with <b>yourself</b> ("Message yourself", shown as your own name with "(You)").</li>
-            <li>Text it like you would an assistant. Its answers start with 🤖.</li>
+            <li>Text it like you would your PA. It answers right there, in your own style.</li>
           </ol>
           <div className="mt-3 space-y-1 text-slate-600">
             <div className="rounded-lg bg-white px-3 py-1.5">who needs a reply?</div>

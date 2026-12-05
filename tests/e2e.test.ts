@@ -296,7 +296,7 @@ test('self-training learns from a teammate, and the assistant works across the w
   await page.getByRole('button', { name: 'Close', exact: true }).click()
   await nav('Inbox')
   await page.getByTestId('chat-list').getByText('Notes to self', { exact: true }).click()
-  await page.getByTestId('messages').getByText(/🤖 ANSWER: .*Private Friend/).waitFor()
+  await page.getByTestId('messages').getByText(/ANSWER: .*Private Friend/).waitFor()
   // A voice note arrives on the managed number and shows as text in the inbox.
   await app.ok('POST', `/numbers/${personal.id}/simulate`, { from: '15558888', name: 'Private Friend', voice: 'voice-mum' })
   await page.getByTestId('chat-list').getByText('Private Friend', { exact: true }).click()
@@ -447,11 +447,11 @@ test('invite link: a newcomer gets their own manager from one screen and sees no
   assert.deepEqual(await p.getByRole('navigation', { name: 'Main' }).getByRole('link').evaluateAll((els: HTMLElement[]) => els.map((e) => e.getAttribute('title'))), ['Home', 'Inbox', 'Numbers'])
   // She can talk to her manager right on Home, without picking up her phone.
   await p.getByTestId('manager-chat').getByRole('button', { name: 'who needs a reply?' }).click()
-  await p.getByTestId('manager-chat').getByText(/^🤖 ANSWER: /).waitFor()
+  await p.getByTestId('manager-chat').getByText(/^ANSWER: /).waitFor()
   await p.getByText('it will follow up until it').waitFor()
   await p.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Inbox' }).click()
   await p.getByTestId('chat-list').getByText('Notes to self', { exact: true }).click()
-  await p.getByTestId('messages').getByText(/Hi Rina! I'm your WhatsApp Manager/).waitFor()
+  await p.getByTestId('messages').getByText(/Hey Rina, it's me, your WhatsApp manager/).waitFor()
   assert.equal(await p.getByText('Maya').count(), 0, 'no team chats for a personal account')
   await ctx.close()
 })

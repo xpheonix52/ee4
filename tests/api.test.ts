@@ -386,6 +386,7 @@ test('training the agent: persona, FAQs, custom tools, activation, self-training
   await app.ok('PUT', '/ai/settings', { personality: 'friendly', restrictions: '' })
 })
 
+let teamMcp: any
 test('WhatsApp Manager: a personal assistant you text from your own notes-to-self chat', async () => {
   const llm = llmRef
   // An ordinary teammate (not an admin) links their own private number: this is how a spouse or customer would join.
@@ -425,7 +426,7 @@ test('WhatsApp Manager: a personal assistant you text from your own notes-to-sel
   // "Who needs a reply?" from her own WhatsApp: the manager answers in the same chat.
   await sim({ self: true, text: 'who needs a reply?' })
   const brief = await until(async () => (await msgs(self.id)).find((m: any) => m.sent_by === 'manager' && /ANSWER/.test(m.text)), 'manager reply')
-  assert.match(brief.text, /^🤖 ANSWER: /)
+  assert.match(brief.text, /^ANSWER: /)
   const toolResult = llm.calls.at(-1).body.messages.find((m: any) => m.role === 'tool').content as string
   assert.match(toolResult, /"name":"Mum"[\s\S]*Are you coming for dinner on Sunday\?/); assert.match(toolResult, /Promo Bot/)
   const sys = llm.calls.at(-1).body.messages[0].content as string
@@ -442,7 +443,7 @@ test('WhatsApp Manager: a personal assistant you text from your own notes-to-sel
   const viaApp = await sara.ok('POST', `/numbers/${mine.id}/manager/ask`, { text: 'brief please: who needs a reply?' })
   assert.match(viaApp.text, /^ANSWER: /); assert.equal(viaApp.chat_id, self.id)
   const tail = (await msgs(self.id)).slice(-2)
-  assert.equal(tail[0].text, 'brief please: who needs a reply?'); assert.match(tail[1].text, /^🤖 ANSWER/)
+  assert.equal(tail[0].text, 'brief please: who needs a reply?'); assert.match(tail[1].text, /^ANSWER/)
   assert.equal((await app.req('POST', `/numbers/${mine.id}/manager/ask`, { text: 'hi' })).status, 404, "nobody else can talk to her manager")
 
   // Memory, and the guard that keeps the manager inside its own number.
@@ -455,9 +456,30 @@ test('WhatsApp Manager: a personal assistant you text from your own notes-to-sel
 
   // The manager's own voice: Markdown from the model becomes WhatsApp formatting, and "---" splits messages.
   await sim({ self: true, text: 'format test' })
-  await until(async () => (await msgs(self.id)).some((m: any) => m.text === '🤖 Second message'), 'split message')
-  assert.ok((await msgs(self.id)).some((m: any) => m.text === '🤖 *Mum* is waiting\n*Today*\n• item one'), 'bold, heading and bullet converted')
-  assert.match(llm.calls.at(-1).body.messages[0].content, /chief of staff who texts[\s\S]*single asterisks/)
+  await until(async () => (await msgs(self.id)).some((m: any) => m.text === 'Second message'), 'split message')
+  assert.ok((await msgs(self.id)).some((m: any) => m.text === '*Mum* is waiting\n*Today*\n• item one'), 'bold, heading and bullet converted')
+  assert.match(llm.calls.at(-1).body.messages[0].content, /second self[\s\S]*single asterisks/)
+
+  // The team's connectors (here: this app's own MCP endpoint) are offered to a teammate's manager.
+  const mcpKey = await app.ok('POST', '/api-keys', { name: 'Team connector' })
+  teamMcp = await app.ok('POST', '/mcp-servers', { name: 'Team', url: `${app.url}/mcp`, headers: { Authorization: `Bearer ${mcpKey.key}` } })
+  // Outreach to several people at once, and long jobs that end with a status instead of silently stopping.
+  await sim({ self: true, text: `contact ${mum.id} and 15558888 saying Hi, are you free for a quote?` })
+  await until(async () => (await msgs(self.id)).some((m: any) => m.sent_by === 'manager' && /2 of 2 sent/.test(m.text)), 'message_many')
+  const contractor = await until(async () => (await chats()).find((c: any) => c.phone === '15558888'), 'new contractor chat')
+  assert.equal((await msgs(contractor.id)).at(-1).text, 'Hi, are you free for a quote?')
+  await sim({ self: true, text: 'loop forever please' })
+  await until(async () => (await msgs(self.id)).some((m: any) => m.sent_by === 'manager' && /WRAPPED UP/.test(m.text)), 'wrap-up after the step limit', 20000)
+  assert.ok(!(await msgs(self.id)).some((m: any) => /did not finish within the step limit/.test(m.text)))
+  // Manager messages carry no robot prefix, and one coming back from the phone is not treated as the owner talking.
+  assert.ok(!(await msgs(self.id)).some((m: any) => m.sent_by === 'manager' && m.text.startsWith('🤖')))
+  const beforeEcho = (await msgs(self.id)).length
+  await sim({ self: true, text: 'WRAPPED UP: did a lot, more left' })
+  await sleep(1500)
+  const after = await msgs(self.id)
+  assert.equal(after.length, beforeEcho + 1, 'an echo of its own message gets no answer'); assert.equal(after.at(-1).sent_by, 'manager')
+  // Team connectors are available to a teammate's manager.
+  assert.ok(llm.calls.findLast((c: any) => /personal WhatsApp manager/.test(c.body.messages?.[0]?.content || '') && c.body.tools).body.tools.some((t: any) => /list_team$/.test(t.function.name)), 'team connectors offered')
 
   // A separate, better model can be used for the manager only.
   await sara.ok('PATCH', `/numbers/${mine.id}`, { manager: { model: 'mock-manager-model', tone: 'Call me boss.' } })
@@ -554,7 +576,7 @@ test('WhatsApp Manager: a personal assistant you text from your own notes-to-sel
   await sara.ok('PATCH', `/numbers/${mine.id}`, { manager: { digestTimes: [t.toISOString().slice(11, 16), t2.toISOString().slice(11, 16)] } })
   await until(async () => (await msgs(self.id)).length > before, 'scheduled brief')
   await sara.ok('PATCH', `/chats/${mum.id}`, { follow_up_at: new Date(Date.now() + 300).toISOString(), follow_up_note: 'call her' })
-  await until(async () => (await msgs(self.id)).some((m: any) => m.text === '🤖 ⏰ Reminder about Mum: call her'), 'reminder in her chat')
+  await until(async () => (await msgs(self.id)).some((m: any) => m.text === 'Reminder: Mum: call her'), 'reminder in her chat')
   await sara.ok('PATCH', `/numbers/${mine.id}`, { manager: { enabled: false } })
 })
 
@@ -579,13 +601,15 @@ test('quick start: an invite link, a name and a phone number are all a new perso
   assert.equal((await lina.req('POST', '/assistant', { message: 'who is on the team?' })).status, 403)
   assert.equal((await lina.req('GET', `/chats/${(await chatByPhone('15550001')).id}/messages`)).status, 404)
   const self = await until(async () => (await lina.ok('GET', '/chats')).find((c: any) => c.internal), 'her notes-to-self chat')
-  await until(async () => (await lina.ok('GET', `/chats/${self.id}/messages`)).some((m: any) => /^🤖 Hi Lina! I'm your WhatsApp Manager/.test(m.text)), 'welcome message')
+  await until(async () => (await lina.ok('GET', `/chats/${self.id}/messages`)).some((m: any) => /^Hey Lina, it's me, your WhatsApp manager/.test(m.text)), 'welcome message')
   // And it just works: someone writes to her, she asks her manager.
   await lina.ok('POST', `/numbers/${mine[0].id}/simulate`, { from: '15553001', name: 'Boss', text: 'Can you send the report today?' })
   await lina.ok('POST', `/numbers/${mine[0].id}/simulate`, { self: true, text: 'who needs a reply?' })
-  await until(async () => (await lina.ok('GET', `/chats/${self.id}/messages`)).some((m: any) => /^🤖 ANSWER: .*Boss/.test(m.text)), 'manager answers her first question')
+  await until(async () => (await lina.ok('GET', `/chats/${self.id}/messages`)).some((m: any) => /^ANSWER: .*Boss/.test(m.text)), 'manager answers her first question')
+  assert.ok(!llmRef.calls.findLast((c: any) => /personal WhatsApp manager for Lina/.test(c.body.messages?.[0]?.content || '') && c.body.tools).body.tools.some((t: any) => /list_team$/.test(t.function.name)), "a personal account never gets the team's connectors")
   await sleep(300)
-  assert.equal((await lina.ok('GET', `/chats/${self.id}/messages`)).filter((m: any) => /I'm your WhatsApp Manager/.test(m.text)).length, 1, 'greeted once')
+  assert.equal((await lina.ok('GET', `/chats/${self.id}/messages`)).filter((m: any) => /your WhatsApp manager/.test(m.text)).length, 1, 'greeted once')
+  await app.ok('DELETE', `/mcp-servers/${teamMcp.id}`)
 
   // A few minutes after linking, the manager gets to know her by itself (here: not enough chats yet, and it says so).
   await lina.ok('PATCH', `/numbers/${mine[0].id}`, { manager: { profileAfterMinutes: 0.001 } })

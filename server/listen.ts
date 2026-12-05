@@ -54,7 +54,7 @@ function firecrawl(path: string, body: any) {
   })
 }
 export async function webSearch(query: string, limit = 5): Promise<string> {
-  const res = await firecrawl('/v2/search', { query, limit: Math.min(Math.max(limit, 1), 8) })
+  const res = await firecrawl('/v2/search', { query, limit: Math.min(Math.max(limit, 1), 20) })
   const body: any = await res.json().catch(() => ({}))
   if (!res.ok || body.success === false) throw new Error(`Web search failed: ${body.error || `HTTP ${res.status}`}`)
   const hits: any[] = Array.isArray(body.data) ? body.data : body.data?.web || []
